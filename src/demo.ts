@@ -67,6 +67,19 @@ export const seedCalls: Call[] = [
   ...Array.from({ length: 30 }, (_, i) => buildCall(i + 9, i < 19 ? i : null, 'General Inquiry', 'Info Provided', 102, 9, [greeting, 'When is the reception open?', 'The reception opens at nine in the morning.', 'Thanks for your help.'], `+91 92000 ${91000 + i}`, 'Not registered')),
 ]
 export const duration = (seconds: number) => `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, '0')}s`
+export type CallLog = {
+  id: number | string
+  created_at: string
+  ai_number: string
+  patient_name: string
+  patient_phone: string
+  doctor_name: string
+  appointment_time: string | null
+  status: string
+  duration_seconds: number | null
+  transcript: string | null
+  audio_url: string | null
+}
 export type Hospital = { id: number | string; name: string; category: string; ai_number: string; status: string; plan: string; calls?: number }
 export const seedHospitals: Hospital[] = [
   ['City Care Hospital', 'Multi-Specialty', '+91 80 4567 1200', 1284, 'Active'],

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { day, formatDate, specialties, languages, categories, plans, week, seedDoctors, makeDoctor, seedAppointments, displayTime, seedCalls, duration, type Appointment, type Call, type Doctor, type Hospital, type Schedule } from './demo'
+import { day, formatDate, specialties, languages, categories, plans, week, seedDoctors, makeDoctor, seedAppointments, displayTime, duration, type Appointment, type CallLog, type Doctor, type Hospital, type Schedule } from './demo'
 import { supabase } from './lib/supabase'
 
 const paths: Record<string, string> = {
@@ -79,7 +79,7 @@ function Pagination({ count, page, size, onChange, label }: { count: number; pag
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return <label className="block min-w-0 font-medium text-muted"><span className="mb-1.5 block">{label}</span>{children}</label>
 }
-const matches = (query: string, values: (string | number | undefined)[]) => {
+const matches = (query: string, values: (string | number | null | undefined)[]) => {
   const needle = query.toLowerCase().trim()
   return !needle || values.some(value => String(value ?? '').toLowerCase().includes(needle)) || (/^\+?[\d\s-]+$/.test(needle) && values.some(value => String(value ?? '').replace(/\D/g, '').includes(needle.replace(/\D/g, ''))))
 }
@@ -90,8 +90,52 @@ function download(filename: string, content: string, type = 'text/plain') {
   const anchor = document.createElement('a'); anchor.href = href; anchor.download = filename; anchor.click()
   setTimeout(() => URL.revokeObjectURL(href), 1000)
 }
-function recording(call: Call) {
-  const anchor = document.createElement('a'); anchor.href = `/recordings/call-${call.sample}.mp3`; anchor.download = `medivoice-demo-call-${call.id}.mp3`; anchor.click()
+const avgCallDuration = (logs: CallLog[]) => {
+  const values = logs.map(item => Number(item.duration_seconds)).filter(n => Number.isFinite(n) && n >= 0)
+  if (!values.length) return '0m 00s'
+  return duration(Math.round(values.reduce((sum, n) => sum + n, 0) / values.length))
+}
+const formatCallTime = (value: string | null | undefined, fallback?: string): { date: string; time: string } => {
+  const raw = value?.trim() || fallback?.trim() || ''
+  if (!raw) return { date: '—', time: '' }
+  if (raw.includes('T') || /^\d{4}-\d{2}-\d{2}/.test(raw)) {
+    const parsed = new Date(raw)
+    if (!Number.isNaN(parsed.getTime())) {
+      return {
+        date: parsed.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }),
+        time: parsed.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
+      }
+    }
+  }
+  return { date: raw, time: '' }
+}
+const parseTranscript = (transcript: string | null | undefined, patientName: string) => {
+  const lines = (transcript ?? '').split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+  const firstName = patientName.trim().split(' ')[0] || 'Caller'
+  return lines.map((line, index) => {
+    const aiMatch = line.match(/^(?:ai|assistant|bot|agent|medivoice|medivoice ai)\s*:\s*(.+)$/i)
+    if (aiMatch) return { speaker: 'MediVoice AI', isAI: true, text: aiMatch[1] }
+    const userMatch = line.match(/^(?:patient|caller|user|customer)\s*:\s*(.+)$/i)
+    if (userMatch) return { speaker: firstName, isAI: false, text: userMatch[1] }
+    const isAI = index % 2 === 0
+    return { speaker: isAI ? 'MediVoice AI' : firstName, isAI, text: line }
+  })
+}
+const callStatusList = (logs: CallLog[], defaults: string[] = ['Confirmed', 'Pending', 'Cancelled']) =>
+  Array.from(new Set([...defaults, ...logs.map(item => item.status).filter(Boolean)]))
+function TranscriptView({ transcript, patientName }: { transcript: string | null; patientName: string }) {
+  const lines = parseTranscript(transcript, patientName)
+  if (!lines.length) return <p className="rounded-lg border border-line bg-canvas p-3 text-muted">No transcript available for this call.</p>
+  return <div className="space-y-4">{lines.map((line, i) => <div key={i} className={`flex items-start gap-2.5 ${line.isAI ? 'pr-4' : 'justify-end pl-9'}`}>{line.isAI && <span className={`${center} size-8 rounded-full bg-brand text-white`}><Icon name="bot" size={15} /></span>}<div className={line.isAI ? '' : 'text-right'}><p className={`mb-1 text-xs font-medium ${line.isAI ? 'text-deep' : 'text-muted'}`}>{line.speaker}</p><p className={`rounded-xl border px-3.5 py-2.5 text-left ${line.isAI ? 'border-teal-100 bg-mint' : 'border-transparent bg-soft'}`}>{line.text}</p></div></div>)}</div>
+}
+function recording(call: CallLog) {
+  if (!call.audio_url) return
+  const anchor = document.createElement('a')
+  anchor.href = call.audio_url
+  anchor.download = `medivoice-call-${call.id}.mp3`
+  anchor.target = '_blank'
+  anchor.rel = 'noopener noreferrer'
+  anchor.click()
 }
 
 const clinicNav = [['Overview', 'grid'], ['Appointments', 'calendar'], ['Call Logs & Recordings', 'phone'], ['Doctors & Timings', 'user'], ['AI Settings', 'bot'], ['Billing & Usage', 'card'], ['Super Admin', 'building']]
@@ -123,7 +167,10 @@ export default function App() {
   const [hospitals, setHospitals] = useState<Hospital[]>([])
   const [hospitalsLoading, setHospitalsLoading] = useState(true)
   const [hospitalsError, setHospitalsError] = useState('')
-  const [call, setCall] = useState(seedCalls[0])
+  const [callLogs, setCallLogs] = useState<CallLog[]>([])
+  const [callLogsLoading, setCallLogsLoading] = useState(true)
+  const [callLogsError, setCallLogsError] = useState('')
+  const [selectedCallId, setSelectedCallId] = useState<CallLog['id'] | null>(null)
   const [autoPlay, setAutoPlay] = useState(false)
   const [settings, setSettings] = useState({ agent: 'Aria', voice: 'Aria · Warm & professional', language: 'English', online: true, booking: true, transfer: true, transcripts: true, greeting: 'Good morning, City Care Hospital. How can I help you today?' })
   const [plan, setPlan] = useState('Professional')
@@ -135,17 +182,22 @@ export default function App() {
     return () => window.removeEventListener('hashchange', update)
   }, [])
   useEffect(() => { if (!toast) return; const timer = setTimeout(() => setToast(''), 4200); return () => clearTimeout(timer) }, [toast])
-  const fetchHospitals = useCallback(async () => {
-    setHospitalsLoading(true)
-    setHospitalsError('')
+  const fetchHospitals = useCallback(async (silent = false) => {
+    if (!silent) {
+      setHospitalsLoading(true)
+      setHospitalsError('')
+    }
     const { data, error } = await supabase
       .from('hospitals')
       .select('id, name, category, ai_number, status, plan')
     if (error) {
-      setHospitalsError(error.message)
-      setHospitalsLoading(false)
+      if (!silent) {
+        setHospitalsError(error.message)
+        setHospitalsLoading(false)
+      }
       return
     }
+    setHospitalsError('')
     setHospitals(
       (data ?? []).map(row => ({
         id: row.id,
@@ -156,9 +208,80 @@ export default function App() {
         plan: row.plan,
       }))
     )
-    setHospitalsLoading(false)
+    if (!silent) setHospitalsLoading(false)
   }, [])
-  useEffect(() => { void fetchHospitals() }, [fetchHospitals])
+  useEffect(() => {
+    void fetchHospitals()
+    const channel = supabase
+      .channel('hospitals-realtime')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'hospitals' },
+        () => {
+          void fetchHospitals(true)
+        }
+      )
+      .subscribe()
+    return () => {
+      void supabase.removeChannel(channel)
+    }
+  }, [fetchHospitals])
+  const fetchCallLogs = useCallback(async (silent = false) => {
+    if (!silent) {
+      setCallLogsLoading(true)
+      setCallLogsError('')
+    }
+    const { data, error } = await supabase
+      .from('call_logs')
+      .select('id, created_at, ai_number, patient_name, patient_phone, doctor_name, appointment_time, status, duration_seconds, transcript, audio_url')
+      .order('created_at', { ascending: false })
+    if (error) {
+      if (!silent) {
+        setCallLogsError(error.message)
+        setCallLogsLoading(false)
+      }
+      return
+    }
+    setCallLogsError('')
+    setCallLogs((data ?? []) as CallLog[])
+    if (!silent) setCallLogsLoading(false)
+  }, [])
+  useEffect(() => {
+    void fetchCallLogs()
+    const upsertCallLog = (row: CallLog) => {
+      setCallLogs(current => {
+        const exists = current.some(item => item.id === row.id)
+        const next = exists
+          ? current.map(item => item.id === row.id ? row : item)
+          : [row, ...current]
+        return next.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+      })
+    }
+    const channel = supabase
+      .channel('call-logs-realtime')
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'call_logs' },
+        payload => {
+          if (payload.new && 'id' in payload.new) upsertCallLog(payload.new as CallLog)
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'call_logs' },
+        payload => {
+          if (payload.new && 'id' in payload.new) upsertCallLog(payload.new as CallLog)
+        }
+      )
+      .subscribe()
+    const interval = setInterval(() => {
+      void fetchCallLogs(true)
+    }, 10000)
+    return () => {
+      clearInterval(interval)
+      void supabase.removeChannel(channel)
+    }
+  }, [fetchCallLogs])
   const toggleHospitalStatus = async (item: Hospital, nextStatus: 'Active' | 'Paused') => {
     const previous = item.status
     setHospitals(items => items.map(entry => entry.id === item.id ? { ...entry, status: nextStatus } : entry))
@@ -254,14 +377,27 @@ export default function App() {
       <div className="flex justify-end gap-2 sm:col-span-2"><Button onClick={close}>Cancel</Button><Button primary type="submit">{item ? 'Save Changes' : 'Create Appointment'}</Button></div>
     </form>,
   })
-  const showAppointment = (item: Appointment) => setModal({ title: 'Appointment Details', content: <div className="space-y-4"><Stack title={item.name} sub={`${item.phone} · ${item.profile}`} /><div className="grid grid-cols-2 gap-3"><Stack title={doctorFor(item.doctor).name} sub={doctorFor(item.doctor).dept} /><Stack title={formatDate(item.date)} sub={displayTime(item.time)} /></div><Badge>{item.status}</Badge><div className="flex justify-end"><Button icon="edit" onClick={() => appointmentForm(item)}>Edit Appointment</Button></div></div> })
-  const exportAppointments = (items: Appointment[]) => { download('medivoice-appointments.csv', csv([['Patient', 'Phone', 'Doctor', 'Date', 'Time', 'Status'], ...items.map(item => [item.name, item.phone, doctorFor(item.doctor).name, item.date, item.time, item.status])]), 'text/csv'); notify('Appointment report downloaded') }
+  const showCallDetails = (item: CallLog) => {
+    const slot = formatCallTime(item.appointment_time, item.created_at)
+    setModal({
+      title: 'Call & Appointment Details',
+      content: <div className="space-y-4">
+        <div className="flex items-start justify-between gap-3"><Stack title={item.patient_name || 'Unknown Caller'} sub={`${item.patient_phone || '—'} · AI: ${item.ai_number || '—'}`} /><Badge>{item.status || 'Unknown'}</Badge></div>
+        <div className="grid grid-cols-2 gap-3"><Stack title={item.doctor_name || 'Not assigned'} sub={`Duration: ${duration(Math.max(0, Math.round(Number(item.duration_seconds) || 0)))}`} /><Stack title={slot.date} sub={slot.time} /></div>
+        {item.audio_url && <div><p className="mb-2 text-xs font-bold tracking-wide text-muted">RECORDING</p><audio controls src={item.audio_url} className="w-full" /></div>}
+        <div><p className="mb-3 text-xs font-bold tracking-wide text-muted">TRANSCRIPT</p><div className="max-h-64 overflow-y-auto pr-1"><TranscriptView transcript={item.transcript} patientName={item.patient_name || 'Caller'} /></div></div>
+      </div>,
+    })
+  }
+  const exportCallLogs = (items: CallLog[], filename = 'medivoice-call-logs.csv') => {
+    download(filename, csv([['Patient', 'Phone', 'Doctor', 'Appointment Time', 'AI Number', 'Duration', 'Status'], ...items.map(item => [item.patient_name ?? '', item.patient_phone ?? '', item.doctor_name ?? '', item.appointment_time ?? item.created_at ?? '', item.ai_number ?? '', duration(Math.max(0, Math.round(Number(item.duration_seconds) || 0))), item.status ?? ''])]), 'text/csv')
+    notify('Report downloaded')
+  }
   const signOut = () => setModal({ title: 'Log out of the demo?', content: <div><p className="mb-5 text-muted">This pauses access to the demo. Your changes remain available while this tab is open.</p><div className="flex justify-end gap-2"><Button onClick={close}>Cancel</Button><Button primary onClick={() => { close(); setSession(false) }}>Log out</Button></div></div> })
-  const shared = { appointments, doctorFor, query, onNew: () => appointmentForm(), exportAppointments }
   const showSearchResults = query.trim() && (admin ? ['Onboard New Hospital', 'Billing & Subscriptions', 'Settings', 'AI Voice Configuration'].includes(page) : ['AI Settings', 'Billing & Usage'].includes(page))
   const searchResults = admin
     ? hospitals.filter(item => matches(query, [item.name, item.ai_number, item.category, item.plan])).map(item => ({ id: item.id, label: item.name, sub: item.ai_number, select: () => { setQuery(''); setModal({ title: item.name, content: <div className="space-y-4"><Stack title={item.category} sub={item.ai_number} /><Stack title={`Plan: ${item.plan || '—'}`} sub={`${(item.calls ?? 0).toLocaleString()} calls this month`} /><Badge dot>{item.status}</Badge></div> }) } }))
-    : appointments.filter(item => matches(query, [item.name, item.phone, doctorFor(item.doctor).name])).map(item => ({ id: item.id, label: item.name, sub: doctorFor(item.doctor).name, select: () => { setQuery(''); showAppointment(item) } }))
+    : callLogs.filter(item => matches(query, [item.patient_name, item.patient_phone, item.doctor_name, item.ai_number, item.status, item.transcript])).map(item => ({ id: item.id, label: item.patient_name || 'Unknown Caller', sub: item.doctor_name || item.patient_phone, select: () => { setQuery(''); showCallDetails(item) } }))
   const searchPlaceholder = admin ? 'Search hospitals, numbers, or records...' : page === 'Call Logs & Recordings' ? 'Search calls, numbers, or transcripts...' : page === 'Doctors & Timings' ? 'Search doctors, departments, or slots...' : 'Search patients, doctors, or appointments...'
   const brand = <><span className={`${center} size-9 rounded-xl bg-brand text-white`}><Icon name="mic" size={18} /></span><span className="text-lg font-bold tracking-[-0.035em]">MediVoice AI</span></>
   if (!session) return <main className="grid min-h-screen place-items-center p-5"><div className={`${panel} w-full max-w-md space-y-5 p-8`}><div className="flex items-center gap-2.5">{brand}</div><h1 className="text-2xl font-bold">You’re logged out of the demo</h1><Button primary onClick={() => setSession(true)}>Return to demo</Button></div></main>
@@ -297,9 +433,9 @@ export default function App() {
       </div>
     </header>
     <main className="p-4 sm:p-8">
-      {!admin && page === 'Overview' && <Overview {...shared} openCall={item => { const match = seedCalls.find(entry => entry.appointment === item.id); if (!match) { showAppointment(item); return } setCall(match); setAutoPlay(true); go('Call Logs & Recordings') }} />}
-      {!admin && page === 'Appointments' && <Appointments {...shared} doctors={doctors} onEdit={appointmentForm} onView={showAppointment} onMore={item => setModal({ title: item.name, content: <div className="flex flex-wrap gap-2">{['Confirmed', 'Pending', 'Cancelled'].map(status => <Button key={status} onClick={() => { setAppointments(items => items.map(entry => entry.id === item.id ? { ...entry, status } : entry)); close(); notify(`Appointment marked ${status.toLowerCase()}`) }}>{status}</Button>)}</div> })} />}
-      {(!admin && page === 'Call Logs & Recordings' || admin && page === 'Call Analytics') && <Calls query={query} selected={call} selectCall={item => { setCall(item); setAutoPlay(false) }} autoPlay={autoPlay} notify={notify} doctorFor={doctorFor} appointments={appointments} />}
+      {!admin && page === 'Overview' && <Overview callLogs={callLogs} loading={callLogsLoading} error={callLogsError} onRetry={() => void fetchCallLogs()} query={query} onNew={() => appointmentForm()} exportLogs={items => exportCallLogs(items, 'medivoice-appointments.csv')} onViewDetails={showCallDetails} notify={notify} />}
+      {!admin && page === 'Appointments' && <Appointments callLogs={callLogs} loading={callLogsLoading} error={callLogsError} onRetry={() => void fetchCallLogs()} query={query} onNew={() => appointmentForm()} exportLogs={items => exportCallLogs(items, 'medivoice-appointments.csv')} onView={showCallDetails} />}
+      {(!admin && page === 'Call Logs & Recordings' || admin && page === 'Call Analytics') && <Calls callLogs={callLogs} loading={callLogsLoading} error={callLogsError} onRetry={() => void fetchCallLogs()} query={query} selectedId={selectedCallId} selectCall={item => { setSelectedCallId(item.id); setAutoPlay(false) }} autoPlay={autoPlay} notify={notify} exportLogs={exportCallLogs} />}
       {!admin && page === 'Doctors & Timings' && <Doctors doctors={doctors} query={query} saveDoctor={doctor => setDoctors(items => items.map(item => item.id === doctor.id ? doctor : item))} addDoctor={doctor => setDoctors(items => [...items, doctor])} setModal={setModal} close={close} notify={notify} />}
       {(!admin && page === 'AI Settings' || admin && ['AI Voice Configuration', 'Settings'].includes(page)) && <AISettings key={page} value={settings} onSave={next => { setSettings(next); notify('AI settings saved for this session') }} notify={notify} />}
       {(!admin && page === 'Billing & Usage' || admin && page === 'Billing & Subscriptions') && <Billing plan={plan} setPlan={next => { setPlan(next); close(); notify('Demo subscription updated') }} setModal={setModal} notify={notify} />}
@@ -311,27 +447,61 @@ export default function App() {
   </div>
 }
 
-type Shared = { appointments: Appointment[]; doctorFor: (id: number) => Doctor; query: string; onNew: () => void; exportAppointments: (items: Appointment[]) => void }
-function Overview({ appointments, doctorFor, query, onNew, exportAppointments, openCall }: Shared & { openCall: (item: Appointment) => void }) {
-  const ids = [1, 2, 3, 4, 5, 6]
-  const recent = appointments.filter(item => (query.trim() || ids.includes(item.id) || item.via === 'AI Call' && item.id > seedAppointments.length) && matches(query, [item.name, item.phone, doctorFor(item.doctor).name, doctorFor(item.doctor).dept])).slice(0, 6)
-  const total = seedCalls.length
+function Overview({ callLogs, loading, error, onRetry, query, onNew, exportLogs, onViewDetails, notify }: { callLogs: CallLog[]; loading: boolean; error: string; onRetry: () => void; query: string; onNew: () => void; exportLogs: (items: CallLog[]) => void; onViewDetails: (item: CallLog) => void; notify: (message: string) => void }) {
+  const audioRef = useRef<HTMLAudioElement>(null)
+  const [playingId, setPlayingId] = useState<CallLog['id'] | null>(null)
+  const recent = callLogs.filter(item => matches(query, [item.patient_name, item.patient_phone, item.doctor_name, item.ai_number, item.status, item.transcript])).slice(0, 6)
+  const total = callLogs.length
+  const confirmed = callLogs.filter(item => item.status?.trim().toLowerCase() === 'confirmed').length
+  const avgDuration = avgCallDuration(callLogs)
+  useEffect(() => {
+    const el = audioRef.current
+    return () => { el?.pause() }
+  }, [])
+  const toggleAudio = (item: CallLog) => {
+    const el = audioRef.current
+    if (!el || !item.audio_url) {
+      onViewDetails(item)
+      return
+    }
+    if (playingId === item.id && !el.paused) {
+      el.pause()
+      setPlayingId(null)
+      return
+    }
+    if (el.getAttribute('src') !== item.audio_url) {
+      el.src = item.audio_url
+    }
+    el.play()
+      .then(() => setPlayingId(item.id))
+      .catch(() => {
+        setPlayingId(null)
+        notify('Playback could not start for this recording.')
+      })
+  }
   return <>
-    <Heading title="Welcome back, City Care Hospital" subtitle="AI Receptionist Daily Activity Overview"><Button icon="export" onClick={() => exportAppointments(query ? recent : appointments)}>Export Report</Button><Button icon="plus" primary onClick={onNew}>New Appointment</Button></Heading>
+    <audio ref={audioRef} hidden onEnded={() => setPlayingId(null)} onPause={() => setPlayingId(null)} onError={() => { setPlayingId(null); notify('Unable to load audio recording.') }} />
+    <Heading title="Welcome back, City Care Hospital" subtitle="AI Receptionist Daily Activity Overview"><Button icon="export" onClick={() => exportLogs(query ? recent : callLogs)}>Export Report</Button><Button icon="plus" primary onClick={onNew}>New Appointment</Button></Heading>
     <Metrics items={[
-      ["Today's AI Calls", total, 'phone', '+12% vs yesterday', 'trend', true],
-      ['Appointments Booked Today', appointments.length, 'calendar', `${Math.round(appointments.length / total * 100)}% conversion rate`, 'chart', true],
+      ["Today's AI Calls", total, 'phone', `${callLogs.filter(item => !!item.audio_url).length} recordings stored`, 'trend', true],
+      ['Appointments Booked Today', confirmed, 'calendar', `${total ? Math.round(confirmed / total * 100) : 0}% conversion rate`, 'chart', true],
       ['Missed Calls Saved', '100%', 'shield', 'Zero unanswered calls', 'check', true],
-      ['Avg Call Duration', '1m 42s', 'timer', 'Optimal patient interaction', 'clock'],
+      ['Avg Call Duration', avgDuration, 'timer', 'Optimal patient interaction', 'clock'],
     ]} />
+    {error && <div role="alert" className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-red-700"><span>Could not load call logs from Supabase: {error}</span><Button onClick={onRetry}>Retry</Button></div>}
     <div className="grid gap-6 2xl:grid-cols-[minmax(0,2.43fr)_minmax(0,1fr)] xl:grid-cols-[minmax(0,2.43fr)_minmax(0,1fr)]">
       <section className={`${panel} overflow-hidden`}><div className="flex min-h-16 items-center justify-between gap-2 border-b border-line px-6"><h2 className="text-base font-semibold">Recent Appointments Booked by AI</h2><Badge dot tone="green">Live Feed</Badge></div>
         <Table headers={['Patient Name', 'Phone Number', 'Doctor', 'Date & Time', 'Status', 'Call Audio & Transcript']} compact min="min-w-[720px]">
-          {recent.map(item => { const doctor = doctorFor(item.doctor); const hasAudio = seedCalls.some(entry => entry.appointment === item.id); return <tr key={item.id} className="last:border-b-0"><td className="font-semibold whitespace-nowrap">{item.name}</td><td className="whitespace-nowrap">{item.phone}</td><td className="whitespace-nowrap"><Stack title={doctor.name} sub={doctor.dept} /></td><td className="whitespace-nowrap">{formatDate(item.date)}<div className="text-xs text-muted">{displayTime(item.time)}</div></td><td><Badge>{item.status}</Badge></td><td><div className="flex items-center gap-2"><button type="button" onClick={() => openCall(item)} className={`${center} min-h-8 gap-1 rounded-lg bg-brand px-2.5 text-xs font-semibold whitespace-nowrap text-white hover:bg-deep`}><Icon name={hasAudio ? 'play' : 'eye'} size={10} />{hasAudio ? 'Play Audio' : 'View Details'}</button>{hasAudio && <Wave small />}</div></td></tr> })}
-          {!recent.length && <Empty cols={6} />}
+          {loading ? <tr><td colSpan={6} className="text-center text-muted">Loading call logs...</td></tr> : recent.map(item => {
+            const slot = formatCallTime(item.appointment_time, item.created_at)
+            const hasAudio = Boolean(item.audio_url)
+            const isPlaying = playingId === item.id
+            return <tr key={item.id} className="last:border-b-0"><td className="font-semibold whitespace-nowrap">{item.patient_name || 'Unknown Caller'}</td><td className="whitespace-nowrap">{item.patient_phone || '—'}</td><td className="whitespace-nowrap"><Stack title={item.doctor_name || 'Not assigned'} sub={item.ai_number || undefined} /></td><td className="whitespace-nowrap">{slot.date}{slot.time && <div className="text-xs text-muted">{slot.time}</div>}</td><td><Badge>{item.status || 'Unknown'}</Badge></td><td><div className="flex items-center gap-2"><button type="button" onClick={() => toggleAudio(item)} className={`${center} min-h-8 gap-1 rounded-lg bg-brand px-2.5 text-xs font-semibold whitespace-nowrap text-white hover:bg-deep`}><Icon name={hasAudio ? (isPlaying ? 'pause' : 'play') : 'eye'} size={10} />{hasAudio ? (isPlaying ? 'Pause' : 'Play Audio') : 'View Details'}</button>{hasAudio && <><Wave small /><IconButton icon="file" label={`View transcript for ${item.patient_name || 'caller'}`} onClick={() => onViewDetails(item)} /></>}</div></td></tr>
+          })}
+          {!loading && !recent.length && <Empty cols={6} />}
         </Table>
       </section>
-      <Activity />
+      <Activity totalCalls={total} />
     </div>
   </>
 }
@@ -339,7 +509,7 @@ function Wave({ small = false }: { small?: boolean }) {
   const heights = [8, 15, 25, 19, 32, 22, 12, 29, 19, 35, 16, 26, 8, 22, 32, 19, 12, 29, 15, 26, 8, 19, 29, 12, 22, 15, 32, 19, 8, 25]
   return <div aria-hidden="true" className={`flex items-end justify-between ${small ? 'h-6 w-6 shrink-0 gap-0.5 py-1' : 'h-14 gap-1 rounded-lg border border-line bg-canvas px-3 py-2'}`}>{(small ? heights.slice(0, 6) : heights).map((height, index) => <span key={index} className={`w-0.5 rounded-full ${index < 12 && !small ? 'bg-brand' : 'bg-teal-400'}`} style={{ height: small ? height / 1.85 : height }} />)}</div>
 }
-function Activity() {
+function Activity({ totalCalls }: { totalCalls: number }) {
   const times = ['8AM', '9AM', '10AM', '11AM', '12PM', '1PM', '2PM', '3PM', '4PM', '5PM', '6PM']
   const shape = 'M26 171 C36 149 45 128 53 98 C61 67 69 73 78 92 C88 116 95 101 103 66 C110 31 119 40 125 78 C132 130 143 134 157 148 C174 165 174 180 185 169 C195 157 197 141 206 149 C214 157 214 192 228 199 C238 204 247 200 253 198'
   return <section className={`${panel} overflow-hidden`}>
@@ -350,101 +520,123 @@ function Activity() {
       <path d={`${shape} L253 226H26Z`} fill="url(#area)" /><path d={shape} fill="none" stroke="#009688" strokeWidth="2.8" />
       {times.map((time, i) => <text key={time} x={24 + i * 22.7} y="237" fontSize="9" fill="#526683" transform={`rotate(29 ${24 + i * 22.7} 237)`}>{time}</text>)}
     </svg>
-      <div className="mt-3 grid grid-cols-2 gap-3">{[['Total Calls Today', String(seedCalls.length)], ['Peak Hour', '10 AM']].map(([label, value]) => <div key={label} className="rounded-lg border border-line bg-canvas px-4 py-3"><p className="mb-1 text-xs text-muted">{label}</p><b className="text-lg">{value}</b></div>)}</div>
+      <div className="mt-3 grid grid-cols-2 gap-3">{[['Total Calls Today', String(totalCalls)], ['Peak Hour', '10 AM']].map(([label, value]) => <div key={label} className="rounded-lg border border-line bg-canvas px-4 py-3"><p className="mb-1 text-xs text-muted">{label}</p><b className="text-lg">{value}</b></div>)}</div>
     </div>
   </section>
 }
 
-function Appointments({ appointments, doctorFor, doctors, query, onNew, exportAppointments, onEdit, onView, onMore }: Shared & { doctors: Doctor[]; onEdit: (item: Appointment) => void; onView: (item: Appointment) => void; onMore: (item: Appointment) => void }) {
+function Appointments({ callLogs, loading, error, onRetry, query, onNew, exportLogs, onView }: { callLogs: CallLog[]; loading: boolean; error: string; onRetry: () => void; query: string; onNew: () => void; exportLogs: (items: CallLog[]) => void; onView: (item: CallLog) => void }) {
   const [tab, setTab] = useState('All')
   const [search, setSearch] = useState('')
-  const [date, setDate] = useState('upcoming')
-  const [dept, setDept] = useState('')
+  const [statusFilter, setStatusFilter] = useState('')
   const [doctor, setDoctor] = useState('')
   const [page, setPage] = useState(1)
-  const base = appointments.filter(item => {
-    const person = doctorFor(item.doctor)
-    return (date === 'upcoming' ? item.date >= day() : !date || item.date === date) && (!dept || person.dept === dept) && (!doctor || String(item.doctor) === doctor) && matches(search, [item.name, item.phone]) && matches(query, [item.name, item.phone, person.name, person.dept, item.date, item.status])
-  })
-  const count = (status: string) => status === 'All' ? base.length : base.filter(item => item.status === status).length
-  const filtered = base.filter(item => tab === 'All' || item.status === tab)
+  const statuses = callStatusList(callLogs)
+  const doctorsList = Array.from(new Set(callLogs.map(item => item.doctor_name).filter(Boolean)))
+  const base = callLogs.filter(item =>
+    (!doctor || item.doctor_name === doctor) &&
+    matches(search, [item.patient_name, item.patient_phone, item.doctor_name, item.ai_number]) &&
+    matches(query, [item.patient_name, item.patient_phone, item.doctor_name, item.ai_number, item.appointment_time, item.status, item.transcript])
+  )
+  const count = (status: string) => status === 'All' ? base.length : base.filter(item => item.status?.trim().toLowerCase() === status.toLowerCase()).length
+  const filtered = base.filter(item =>
+    (tab === 'All' || item.status?.trim().toLowerCase() === tab.toLowerCase()) &&
+    (!statusFilter || item.status?.trim().toLowerCase() === statusFilter.toLowerCase())
+  )
   const current = Math.min(page, Math.max(1, Math.ceil(filtered.length / 7)))
-  const departments = Array.from(new Set(doctors.map(item => item.dept)))
-  const dates = Array.from(new Set([day(), ...appointments.map(item => item.date)])).sort()
   return <>
-    <Heading title="Appointments" subtitle="Manage AI-booked and front-desk appointments across all departments"><Button icon="export" onClick={() => exportAppointments(filtered)}>Export</Button><Button icon="plus" primary onClick={onNew}>New Appointment</Button></Heading>
+    <Heading title="Appointments" subtitle="Manage AI-booked and front-desk appointments across all departments"><Button icon="export" onClick={() => exportLogs(filtered)}>Export</Button><Button icon="plus" primary onClick={onNew}>New Appointment</Button></Heading>
     <Metrics items={[["Today's Appointments", count('All'), 'calendar'], ['Confirmed', count('Confirmed'), 'check'], ['Pending Confirmation', count('Pending'), 'hourglass'], ['Cancelled / No-show', count('Cancelled'), 'user']]} />
+    {error && <div role="alert" className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-red-700"><span>Could not load appointments from Supabase: {error}</span><Button onClick={onRetry}>Retry</Button></div>}
     <section className={`${panel} overflow-hidden`}>
       <div className="space-y-4 px-6 pt-5 pb-4">
-        <Tabs items={['All', 'Confirmed', 'Pending', 'Cancelled'].map(status => [status, `${status} ${count(status)}`])} value={tab} onChange={value => { setTab(value); setPage(1) }} />
+        <Tabs items={['All', ...statuses].map(status => [status, `${status} ${count(status)}`])} value={tab} onChange={value => { setTab(value); setStatusFilter(''); setPage(1) }} />
         <div className="flex flex-wrap gap-3">
-          <Select label="Appointment date" value={date} onChange={value => { setDate(value); setPage(1) }} options={[[ 'upcoming', `${formatDate(day(), true)} · Upcoming`], ['', 'All Dates'], ...dates.map(value => [value, formatDate(value, true)] as [string, string])]} />
-          <Select label="Department" value={dept} onChange={value => { setDept(value); setDoctor(''); setPage(1) }} options={[[ '', 'All Departments'], ...departments]} />
-          <Select label="Doctor" value={doctor} onChange={value => { setDoctor(value); setPage(1) }} options={[[ '', 'All Doctors'], ...doctors.filter(item => !dept || item.dept === dept).map(item => [String(item.id), item.name] as [string, string])]} />
+          <Select label="Status" value={statusFilter} onChange={value => { setStatusFilter(value); setTab('All'); setPage(1) }} options={[['', 'All Status'], ...statuses]} />
+          <Select label="Doctor" value={doctor} onChange={value => { setDoctor(value); setPage(1) }} options={[['', 'All Doctors'], ...doctorsList]} />
           <Search value={search} onChange={value => { setSearch(value); setPage(1) }} placeholder="Search patient or phone..." className="w-56" />
         </div>
       </div>
-      <Table headers={['Patient Name', 'Phone Number', 'Doctor', 'Department', 'Date & Time', 'Booked Via', 'Status', 'Actions']} min="min-w-[1050px]">
-        {filtered.slice((current - 1) * 7, current * 7).map(item => { const person = doctorFor(item.doctor); return <tr key={item.id} className="hover:bg-canvas/60"><td><Stack title={item.name} sub={item.profile} /></td><td className="whitespace-nowrap">{item.phone}</td><td><Stack title={person.name} sub={person.role} /></td><td>{person.dept}</td><td className="whitespace-nowrap">{formatDate(item.date)}<div className="text-xs text-muted">{displayTime(item.time)}</div></td><td><Badge>{item.via}</Badge></td><td><Badge>{item.status}</Badge></td><td><div className="flex justify-end"><IconButton icon="eye" label={`View ${item.name}`} onClick={() => onView(item)} /><IconButton icon="edit" label={`Edit ${item.name}`} onClick={() => onEdit(item)} /><IconButton icon="more" label={`Change status for ${item.name}`} onClick={() => onMore(item)} /></div></td></tr> })}
-        {!filtered.length && <Empty cols={8} />}
+      <Table headers={['Patient Name', 'Phone Number', 'Doctor', 'AI Number', 'Date & Time', 'Duration', 'Status', 'Actions']} min="min-w-[1050px]">
+        {loading ? <tr><td colSpan={8} className="text-center text-muted">Loading appointments...</td></tr> : filtered.slice((current - 1) * 7, current * 7).map(item => {
+          const slot = formatCallTime(item.appointment_time, item.created_at)
+          return <tr key={item.id} className="hover:bg-canvas/60"><td><Stack title={item.patient_name || 'Unknown Caller'} sub={item.audio_url ? 'Audio available' : undefined} /></td><td className="whitespace-nowrap">{item.patient_phone || '—'}</td><td><Stack title={item.doctor_name || 'Not assigned'} /></td><td className="whitespace-nowrap">{item.ai_number || '—'}</td><td className="whitespace-nowrap">{slot.date}{slot.time && <div className="text-xs text-muted">{slot.time}</div>}</td><td className="whitespace-nowrap">{duration(Math.max(0, Math.round(Number(item.duration_seconds) || 0)))}</td><td><Badge>{item.status || 'Unknown'}</Badge></td><td><div className="flex justify-end"><IconButton icon="eye" label={`View ${item.patient_name || 'caller'}`} onClick={() => onView(item)} /></div></td></tr>
+        })}
+        {!loading && !filtered.length && <Empty cols={8} />}
       </Table>
       <Pagination count={filtered.length} size={7} page={current} onChange={setPage} label="appointments" />
     </section>
   </>
 }
 
-function Calls({ query, selected, selectCall, autoPlay, notify, doctorFor, appointments }: { query: string; selected: Call; selectCall: (item: Call) => void; autoPlay: boolean; notify: (message: string) => void; doctorFor: Shared['doctorFor']; appointments: Appointment[] }) {
+function Calls({ callLogs, loading, error, onRetry, query, selectedId, selectCall, autoPlay, notify, exportLogs }: { callLogs: CallLog[]; loading: boolean; error: string; onRetry: () => void; query: string; selectedId: CallLog['id'] | null; selectCall: (item: CallLog) => void; autoPlay: boolean; notify: (message: string) => void; exportLogs: (items: CallLog[]) => void }) {
   const [tab, setTab] = useState('All Calls')
   const [search, setSearch] = useState('')
-  const [date, setDate] = useState('Today')
-  const [intent, setIntent] = useState('All Intents')
+  const [statusFilter, setStatusFilter] = useState('All Status')
+  const [doctorFilter, setDoctorFilter] = useState('All Doctors')
   const [page, setPage] = useState(1)
-  const calls = seedCalls.filter(item => date !== 'Yesterday' && (tab === 'All Calls' || item.outcome === (tab === 'Info Only' ? 'Info Provided' : tab)) && (intent === 'All Intents' || item.intent === intent) && matches(search, [item.name, item.phone]) && matches(query, [item.name, item.phone, item.intent, item.outcome, ...item.lines]))
+  const statuses = callStatusList(callLogs)
+  const doctorsList = Array.from(new Set(callLogs.map(item => item.doctor_name).filter(Boolean)))
+  const calls = callLogs.filter(item =>
+    (tab === 'All Calls' || item.status?.trim().toLowerCase() === tab.toLowerCase()) &&
+    (statusFilter === 'All Status' || item.status?.trim().toLowerCase() === statusFilter.toLowerCase()) &&
+    (doctorFilter === 'All Doctors' || item.doctor_name === doctorFilter) &&
+    matches(search, [item.patient_name, item.patient_phone, item.doctor_name, item.ai_number]) &&
+    matches(query, [item.patient_name, item.patient_phone, item.doctor_name, item.ai_number, item.status, item.transcript])
+  )
   const current = Math.min(page, Math.max(1, Math.ceil(calls.length / 7)))
-  const active = calls.find(item => item.id === selected.id) ?? calls[0]
-  const exportCalls = () => { download('medivoice-call-logs.csv', csv([['Caller', 'Phone', 'Intent', 'Outcome', 'Duration'], ...calls.map(item => [item.name, item.phone, item.intent, item.outcome, duration(item.seconds)])]), 'text/csv'); notify('Call logs downloaded') }
+  const active = calls.find(item => item.id === selectedId) ?? calls[0]
+  const recordingsCount = callLogs.filter(item => !!item.audio_url).length
+  const transcriptsPct = callLogs.length ? `${Math.round(callLogs.filter(item => !!item.transcript?.trim()).length / callLogs.length * 100)}%` : '0%'
   return <>
-    <Heading title="Call Logs & Recordings" subtitle="Review every AI-handled call, listen to recordings, and read transcripts"><Button icon="export" onClick={exportCalls}>Export Logs</Button><Button icon="download" primary disabled={!active} onClick={() => active && recording(active)}>Download Recording</Button></Heading>
-    <Metrics items={[['Total Calls Today', seedCalls.length, 'phone', '+12% vs yesterday', 'trend', true], ['Recordings Stored', '1,284', 'disc', '12.4 GB used', 'card'], ['Avg Call Duration', '1m 42s', 'timer', 'Optimal patient interaction', 'clock'], ['Transcripts Ready', '100%', 'file', 'All calls transcribed', 'check', true]]} />
+    <Heading title="Call Logs & Recordings" subtitle="Review every AI-handled call, listen to recordings, and read transcripts"><Button icon="export" onClick={() => exportLogs(calls)}>Export Logs</Button><Button icon="download" primary disabled={!active?.audio_url} onClick={() => active && recording(active)}>Download Recording</Button></Heading>
+    <Metrics items={[['Total Calls Today', callLogs.length, 'phone', 'Live call logs', 'trend', true], ['Recordings Stored', recordingsCount, 'disc', 'Audio URLs available', 'card'], ['Avg Call Duration', avgCallDuration(callLogs), 'timer', 'Optimal patient interaction', 'clock'], ['Transcripts Ready', transcriptsPct, 'file', 'Calls with transcript', 'check', true]]} />
+    {error && <div role="alert" className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-red-700"><span>Could not load call logs from Supabase: {error}</span><Button onClick={onRetry}>Retry</Button></div>}
     <div className="grid gap-6 xl:grid-cols-[minmax(0,1.42fr)_minmax(0,1fr)]">
       <section className={`${panel} overflow-hidden`}>
-        <div className="space-y-4 border-b border-line px-6 pt-5 pb-4"><div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-base font-semibold">Call Log</h2><Tabs value={tab} items={['All Calls', 'Booked', 'Info Only', 'Escalated'].map(label => [label, label])} onChange={value => { setTab(value); setPage(1) }} /></div>
-          <div className="flex flex-wrap gap-3"><Search className="min-w-36 flex-1" value={search} onChange={value => { setSearch(value); setPage(1) }} placeholder="Search caller or number..." /><Select label="Call date" options={['Today', 'Yesterday', 'All Dates']} value={date} onChange={value => { setDate(value); setPage(1) }} /><Select className="max-w-44" label="Call intent" options={['All Intents', ...new Set(seedCalls.map(item => item.intent))]} value={intent} onChange={value => { setIntent(value); setPage(1) }} /></div>
+        <div className="space-y-4 border-b border-line px-6 pt-5 pb-4"><div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-base font-semibold">Call Log</h2><Tabs value={tab} items={['All Calls', ...statuses].map(label => [label, label])} onChange={value => { setTab(value); setStatusFilter('All Status'); setPage(1) }} /></div>
+          <div className="flex flex-wrap gap-3"><Search className="min-w-36 flex-1" value={search} onChange={value => { setSearch(value); setPage(1) }} placeholder="Search caller or number..." /><Select label="Call status" options={['All Status', ...statuses]} value={statusFilter} onChange={value => { setStatusFilter(value); setTab('All Calls'); setPage(1) }} /><Select className="max-w-44" label="Doctor" options={['All Doctors', ...doctorsList]} value={doctorFilter} onChange={value => { setDoctorFilter(value); setPage(1) }} /></div>
         </div>
-        <Table headers={['Caller', 'Phone Number', 'Intent', 'Outcome', 'Duration']} compact min="min-w-[560px]">
-          {calls.slice((current - 1) * 7, current * 7).map(item => <tr key={item.id} onClick={() => selectCall(item)} className={`cursor-pointer hover:bg-mint ${active?.id === item.id ? 'bg-[#f4fbfa]' : ''}`}><td><button aria-pressed={active?.id === item.id} type="button" className="min-h-11 text-left" onClick={e => { e.stopPropagation(); selectCall(item) }}><Stack title={item.name} sub={item.profile} /></button></td><td className="whitespace-nowrap">{item.phone}</td><td>{item.intent}</td><td><Badge>{item.outcome}</Badge></td><td className="whitespace-nowrap">{duration(item.seconds)}</td></tr>)}
-          {!calls.length && <Empty cols={5} />}
+        <Table headers={['Caller', 'Phone Number', 'Doctor', 'Status', 'Duration']} compact min="min-w-[560px]">
+          {loading ? <tr><td colSpan={5} className="text-center text-muted">Loading call logs...</td></tr> : calls.slice((current - 1) * 7, current * 7).map(item => <tr key={item.id} onClick={() => selectCall(item)} className={`cursor-pointer hover:bg-mint ${active?.id === item.id ? 'bg-[#f4fbfa]' : ''}`}><td><button aria-pressed={active?.id === item.id} type="button" className="min-h-11 text-left" onClick={e => { e.stopPropagation(); selectCall(item) }}><Stack title={item.patient_name || 'Unknown Caller'} sub={item.ai_number || undefined} /></button></td><td className="whitespace-nowrap">{item.patient_phone || '—'}</td><td>{item.doctor_name || 'Not assigned'}</td><td><Badge>{item.status || 'Unknown'}</Badge></td><td className="whitespace-nowrap">{duration(Math.max(0, Math.round(Number(item.duration_seconds) || 0)))}</td></tr>)}
+          {!loading && !calls.length && <Empty cols={5} />}
         </Table>
         <Pagination count={calls.length} size={7} page={current} onChange={setPage} label="calls" />
       </section>
-      {active ? <Player key={active.id} call={active} autoplay={autoPlay && active.id === selected.id} notify={notify} item={appointments.find(item => item.id === active.appointment)} doctorFor={doctorFor} /> : <div className={`${panel} p-6 text-muted`}>No recording matches the current filters.</div>}
+      {active ? <Player key={active.id} call={active} autoplay={autoPlay && active.id === selectedId} notify={notify} /> : <div className={`${panel} p-6 text-muted`}>{loading ? 'Loading recording...' : 'No recording matches the current filters.'}</div>}
     </div>
   </>
 }
-function Player({ call, autoplay, notify, item, doctorFor }: { call: Call; autoplay: boolean; notify: (message: string) => void; item?: Appointment; doctorFor: Shared['doctorFor'] }) {
+function Player({ call, autoplay, notify }: { call: CallLog; autoplay: boolean; notify: (message: string) => void }) {
   const audio = useRef<HTMLAudioElement>(null)
   const [playing, setPlaying] = useState(false)
   const [position, setPosition] = useState(0)
   const [length, setLength] = useState(0)
   const [speed, setSpeed] = useState(1)
-  const play = () => { audio.current?.play().catch(() => notify('Playback could not start. Try Play again or download the demo recording.')) }
-  useEffect(() => { if (autoplay) void audio.current?.play().catch(() => {}) }, [autoplay])
+  const play = () => {
+    if (!call.audio_url) { notify('No audio recording available for this call.'); return }
+    audio.current?.play().catch(() => notify('Playback could not start. Try Play again or download the recording.'))
+  }
+  useEffect(() => { if (autoplay && call.audio_url) void audio.current?.play().catch(() => {}) }, [autoplay, call.audio_url])
   const clock = (value: number) => `${String(Math.floor(value / 60)).padStart(2, '0')}:${String(Math.floor(value % 60)).padStart(2, '0')}`
-  const doctor = item && doctorFor(item.doctor)
+  const created = formatCallTime(call.created_at)
+  const slot = formatCallTime(call.appointment_time, call.created_at)
   const share = async () => {
-    const text = `MediVoice AI demo transcript · ${call.name}\n${call.lines.map((line, index) => `${index % 2 ? call.name : 'MediVoice AI'}: ${line}`).join('\n')}`
+    const parsed = parseTranscript(call.transcript, call.patient_name || 'Caller')
+    const body = parsed.length ? parsed.map(line => `${line.speaker}: ${line.text}`).join('\n') : (call.transcript || 'No transcript available.')
+    const text = `MediVoice AI transcript · ${call.patient_name || 'Unknown Caller'}\n${body}`
     try { await navigator.clipboard.writeText(text); notify('Transcript copied to clipboard') } catch { download(`transcript-${call.id}.txt`, text); notify('Transcript downloaded') }
   }
   return <section className={`${panel} overflow-hidden`}>
-    <div className="flex items-start justify-between gap-2 border-b border-line p-6 py-5"><div><p className="mb-1 text-xs font-bold tracking-wide text-deep">NOW PLAYING</p><h2 className="text-base font-semibold">{call.name}</h2><p className="mt-1 text-xs text-muted">{call.phone} · {formatDate(day())}, 10:12 AM</p></div><Badge>{call.outcome}</Badge></div>
+    <div className="flex items-start justify-between gap-2 border-b border-line p-6 py-5"><div><p className="mb-1 text-xs font-bold tracking-wide text-deep">NOW PLAYING</p><h2 className="text-base font-semibold">{call.patient_name || 'Unknown Caller'}</h2><p className="mt-1 text-xs text-muted">{call.patient_phone || '—'} · {created.date}{created.time ? `, ${created.time}` : ''}</p></div><Badge>{call.status || 'Unknown'}</Badge></div>
     <div className="space-y-4 px-6 py-5">
-      <audio ref={audio} src={`/recordings/call-${call.sample}.mp3`} preload="metadata" onLoadedMetadata={e => setLength(e.currentTarget.duration)} onTimeUpdate={e => setPosition(e.currentTarget.currentTime)} onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)} onError={() => setPlaying(false)} />
-      <div className="flex items-center gap-3"><button type="button" aria-label={playing ? 'Pause recording' : 'Play recording'} onClick={() => playing ? audio.current?.pause() : play()} className={`${center} size-11 rounded-full bg-brand text-white hover:bg-deep`}><Icon name={playing ? 'pause' : 'play'} /></button><div className="min-w-0 flex-1"><input aria-label="Seek in demo recording" type="range" min={0} max={length || 1} step={0.1} value={position} onChange={e => { if (audio.current) audio.current.currentTime = Number(e.target.value); setPosition(Number(e.target.value)) }} className="block h-4 w-full accent-brand" /><div className="flex justify-between text-xs text-muted"><span>{clock(position)}</span><span>{clock(length)}</span></div></div><button aria-label={`Playback speed ${speed} times`} className="min-h-9 rounded-lg border border-line px-2 font-semibold text-muted hover:bg-canvas" onClick={() => { const next = speed === 1 ? 1.25 : speed === 1.25 ? 1.5 : speed === 1.5 ? 2 : 1; if (audio.current) audio.current.playbackRate = next; setSpeed(next) }}>{speed}x</button></div>
+      <audio ref={audio} src={call.audio_url ?? undefined} preload="metadata" onLoadedMetadata={e => setLength(e.currentTarget.duration)} onTimeUpdate={e => setPosition(e.currentTarget.currentTime)} onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)} onError={() => setPlaying(false)} />
+      <div className="flex items-center gap-3"><button type="button" disabled={!call.audio_url} aria-label={playing ? 'Pause recording' : 'Play recording'} onClick={() => playing ? audio.current?.pause() : play()} className={`${center} size-11 rounded-full bg-brand text-white hover:bg-deep disabled:cursor-not-allowed disabled:opacity-45`}><Icon name={playing ? 'pause' : 'play'} /></button><div className="min-w-0 flex-1"><input aria-label="Seek in recording" type="range" min={0} max={length || 1} step={0.1} value={position} disabled={!call.audio_url} onChange={e => { if (audio.current) audio.current.currentTime = Number(e.target.value); setPosition(Number(e.target.value)) }} className="block h-4 w-full accent-brand disabled:opacity-45" /><div className="flex justify-between text-xs text-muted"><span>{clock(position)}</span><span>{clock(length)}</span></div></div><button aria-label={`Playback speed ${speed} times`} disabled={!call.audio_url} className="min-h-9 rounded-lg border border-line px-2 font-semibold text-muted hover:bg-canvas disabled:opacity-45" onClick={() => { const next = speed === 1 ? 1.25 : speed === 1.25 ? 1.5 : speed === 1.5 ? 2 : 1; if (audio.current) audio.current.playbackRate = next; setSpeed(next) }}>{speed}x</button></div>
       <Wave />
-      <div><h3 className="mb-4 text-xs font-bold tracking-wide text-muted">TRANSCRIPT</h3><div className="space-y-4">{call.lines.map((line, i) => <div key={i} className={`flex items-start gap-2.5 ${i % 2 ? 'justify-end pl-9' : 'pr-4'}`}>{i % 2 === 0 && <span className={`${center} size-8 rounded-full bg-brand text-white`}><Icon name="bot" size={15} /></span>}<div className={i % 2 ? 'text-right' : ''}><p className={`mb-1 text-xs font-medium ${i % 2 ? 'text-muted' : 'text-deep'}`}>{i % 2 ? call.name.split(' ')[0] : 'MediVoice AI'} · {['00:00', '00:09', '00:18', '00:29'][i]}</p><p className={`rounded-xl border px-3.5 py-2.5 text-left ${i % 2 ? 'border-transparent bg-soft' : 'border-teal-100 bg-mint'}`}>{line}</p></div></div>)}</div></div>
-      <div><h3 className="mb-3 text-xs font-bold tracking-wide text-muted">EXTRACTED DETAILS</h3><div className="grid grid-cols-2 gap-3">{[['Department', doctor?.dept ?? 'Not specified'], ['Doctor', doctor?.name ?? 'Not assigned'], ['Preferred Slot', item ? `${formatDate(item.date).split(' ').slice(0, 2).join(' ')}, ${displayTime(item.time)}` : 'Not requested'], ['Booking', item?.status ?? call.outcome]].map(([label, value]) => <div key={label} className="rounded-lg border border-line bg-canvas p-3"><p className="mb-1 text-xs text-muted">{label}</p><b className={value === 'Confirmed' ? 'text-deep' : ''}>{value}</b></div>)}</div></div>
+      <div><h3 className="mb-4 text-xs font-bold tracking-wide text-muted">TRANSCRIPT</h3><TranscriptView transcript={call.transcript} patientName={call.patient_name || 'Caller'} /></div>
+      <div><h3 className="mb-3 text-xs font-bold tracking-wide text-muted">EXTRACTED DETAILS</h3><div className="grid grid-cols-2 gap-3">{[['AI Number', call.ai_number || 'Not specified'], ['Doctor', call.doctor_name || 'Not assigned'], ['Preferred Slot', slot.time ? `${slot.date}, ${slot.time}` : slot.date], ['Booking', call.status || 'Unknown']].map(([label, value]) => <div key={label} className="rounded-lg border border-line bg-canvas p-3"><p className="mb-1 text-xs text-muted">{label}</p><b className={value === 'Confirmed' ? 'text-deep' : ''}>{value}</b></div>)}</div></div>
     </div>
-    <div className="grid grid-cols-2 gap-3 border-t border-line px-6 py-4"><Button icon="download" onClick={() => recording(call)}>Download</Button><Button icon="share" primary onClick={() => void share()}>Share</Button></div>
+    <div className="grid grid-cols-2 gap-3 border-t border-line px-6 py-4"><Button icon="download" disabled={!call.audio_url} onClick={() => recording(call)}>Download</Button><Button icon="share" primary onClick={() => void share()}>Share</Button></div>
   </section>
 }
 
@@ -570,7 +762,7 @@ function Hospitals({ hospitals, loading, error, onRetry, query, onOnboard, onTog
   const edit = (item: Hospital) => setModal({ title: 'Edit Hospital', content: <EditHospitalForm item={item} onUpdate={onUpdate} close={close} /> })
   return <>
     <Heading title="Hospitals Management" subtitle="Monitor, manage, and onboard healthcare clients across the platform"><Button icon="plus" primary onClick={onOnboard}>Onboard New Hospital</Button></Heading>
-    <Metrics items={[[ 'Total Active Hospitals', active, 'building', `${hospitals.length} registered`, 'trend', true], ['Total AI Calls Handled', hospitals.reduce((sum, item) => sum + (item.calls ?? 0), 0).toLocaleString('en-IN'), 'phone', '+18% vs last month', 'trend', true], ['Total Appointments Booked', '1,940', 'calendar', '+22% conversion', 'trend', true], ['Monthly Recurring Revenue', `₹${(active * 7000).toLocaleString('en-IN')}`, 'rupee', 'Target: ₹100k', 'chart']]} />
+    <Metrics items={[[ 'Total Active Hospitals', active, 'building', `${hospitals.length} registered`, 'trend', true], ['Total AI Calls Handled', hospitals.reduce((sum, item) => sum + (item.calls ?? 0), 0).toLocaleString('en-IN'), 'phone', '+18% vs last month', 'trend', true], ['Total Appointments Booked', '1,942', 'calendar', '+22% conversion', 'trend', true], ['Monthly Recurring Revenue', `₹${(active * 7000).toLocaleString('en-IN')}`, 'rupee', 'Target: ₹100k', 'chart']]} />
     {error && <div role="alert" className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-red-700"><span>Could not load hospitals from Supabase: {error}</span><Button onClick={onRetry}>Retry</Button></div>}
     <section className={`${panel} overflow-hidden`}>
       <div className="flex flex-wrap items-center gap-3 px-6 py-5"><h2 className="mr-auto text-base font-semibold whitespace-nowrap">Registered Hospitals</h2><Tabs items={['All', 'Active', 'Pending'].map(entry => [entry, `${entry === 'All' ? 'All Hospitals' : entry} (${entry === 'All' ? matching.length : matching.filter(item => item.status === entry).length})`])} value={tab} onChange={value => { setTab(value); setStatus('All Status'); setPage(1) }} />
