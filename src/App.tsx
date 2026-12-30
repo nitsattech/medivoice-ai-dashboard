@@ -76,7 +76,7 @@ function Pagination({ count, page, size, onChange, label }: { count: number; pag
   const numbers = Array.from({ length: Math.min(3, pages) }, (_, i) => Math.min(Math.max(1, page - 1), Math.max(1, pages - 2)) + i)
   return <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 text-muted"><span>Showing {count ? `${(page - 1) * size + 1}–${Math.min(page * size, count)}` : '0'} of {count} {label}</span><div className="flex gap-2">{[0, ...numbers, -1].map(n => <button key={n} type="button" disabled={n === 0 ? page === 1 : n === -1 ? page === pages : false} aria-label={n === 0 ? 'Previous page' : n === -1 ? 'Next page' : `Page ${n}`} aria-current={n === page ? 'page' : undefined} onClick={() => onChange(n === 0 ? page - 1 : n === -1 ? page + 1 : n)} className={`${center} size-8 rounded-lg border ${n === page ? 'border-brand bg-brand font-semibold text-white' : 'border-line bg-white hover:bg-soft'} disabled:opacity-50`}>{n === 0 || n === -1 ? <Icon name={n === 0 ? 'left' : 'right'} size={14} /> : n}</button>)}</div></div>
 }
-function Field({ label, children }: { label: string; children: ReactNode }) {
+function Field({ label, children }: { label: ReactNode; children: ReactNode }) {
   return <label className="block min-w-0 font-medium text-muted"><span className="mb-1.5 block">{label}</span>{children}</label>
 }
 const matches = (query: string, values: (string | number | null | undefined)[]) => {
@@ -933,7 +933,7 @@ export default function App() {
       {!admin && page === 'Appointments' && <Appointments callLogs={callLogs} loading={callLogsLoading} error={callLogsError} onRetry={() => void fetchCallLogs()} query={query} onNew={() => appointmentForm()} exportLogs={items => exportCallLogs(items, 'medivoice-appointments.csv')} onView={showCallDetails} />}
       {(!admin && page === 'Call Logs & Recordings' || admin && page === 'Call Analytics') && <Calls callLogs={callLogs} loading={callLogsLoading} error={callLogsError} onRetry={() => void fetchCallLogs()} query={query} selectedId={selectedCallId} selectCall={item => { setSelectedCallId(item.id); setAutoPlay(false) }} autoPlay={autoPlay} notify={notify} exportLogs={exportCallLogs} />}
       {!admin && page === 'Doctors & Timings' && <Doctors key={hospitalScopeKey} doctors={liveDoctors} loading={doctorsLoading} error={doctorsError} onRetry={() => void fetchDoctors()} currentAiNumber={currentAiNumber} hospitalLabel={activeHospital ? `${activeHospital.name} (${activeHospital.ai_number})` : undefined} query={query} onAdd={addDoctor} onUpdate={updateDoctor} onToggleAvailable={toggleDoctorAvailable} onDelete={deleteDoctor} setModal={setModal} close={close} />}
-      {(!admin && page === 'AI Settings' || admin && ['AI Voice Configuration', 'Settings'].includes(page)) && <AISettings key={`${page}-${hospitalScopeKey}`} value={resolvedAiSettings} loading={aiSettingsLoading} error={aiSettingsError} onRetry={() => void fetchAISettings()} currentAiNumber={currentAiNumber} hospitalLabel={activeHospital ? `${activeHospital.name} (${activeHospital.ai_number})` : undefined} onSave={saveAISettings} notify={notify} />}
+      {(!admin && page === 'AI Settings' || admin && ['AI Voice Configuration', 'Settings'].includes(page)) && <AISettings key={`${page}-${hospitalScopeKey}`} value={resolvedAiSettings} loading={aiSettingsLoading} error={aiSettingsError} onRetry={() => void fetchAISettings()} currentAiNumber={currentAiNumber} hospitalName={activeHospitalName} hospitalLabel={activeHospital ? `${activeHospital.name} (${activeHospital.ai_number})` : undefined} onSave={saveAISettings} notify={notify} />}
       {(!admin && page === 'Billing & Usage' || admin && page === 'Billing & Subscriptions') && <Billing plan={plan} setPlan={next => { setPlan(next); close(); notify('Demo subscription updated') }} setModal={setModal} notify={notify} />}
       {admin && page === 'Overview' && <SuperAdminOverview hospitals={hospitals} callLogs={callLogs} loading={hospitalsLoading || callLogsLoading} error={hospitalsError || callLogsError} onRetry={() => { void fetchHospitals(); void fetchCallLogs() }} onOnboard={() => go('Onboard New Hospital')} onViewAll={() => go('Hospitals Directory')} onOpenWorkspace={openHospitalWorkspace} setModal={setModal} />}
       {admin && page === 'Hospitals Directory' && <Hospitals key={page} hospitals={hospitals} callLogs={callLogs} loading={hospitalsLoading} error={hospitalsError} onRetry={() => void fetchHospitals()} query={query} onOnboard={() => go('Onboard New Hospital')} onOpenWorkspace={openHospitalWorkspace} onToggleStatus={toggleHospitalStatus} onUpdate={updateHospital} onDelete={deleteHospital} close={close} setModal={setModal} />}
@@ -1567,72 +1567,143 @@ const doctorDayList = (days: DoctorRow['days']): string[] => {
   if (Array.isArray(days)) return days.map(d => d.trim()).filter(Boolean)
   return days.split(/[,|]+/).map(d => d.trim()).filter(Boolean)
 }
-const defaultAISettingsFor = (hospitalName: string, aiNumber: string): AISettingsRow => ({
-  ai_number: aiNumber,
-  greeting_message: `Good morning, ${hospitalName}. How can I help you today?`,
-  language: 'English',
-  voice_type: 'Aria · Warm & professional',
-  after_hours_fallback: 'Please leave your name, phone number, and preferred time. Our front desk will call you back when the clinic reopens.',
-})
+const getLanguageTemplates = (lang: string, hospitalName: string): { greeting: string; fallback: string } => {
+  const templates: Record<string, { greeting: string; fallback: string }> = {
+    English: {
+      greeting: `Good morning, ${hospitalName}. How can I help you today?`,
+      fallback: 'Please leave your name, phone number, and preferred time. Our front desk will call you back when the clinic reopens.',
+    },
+    Hindi: {
+      greeting: `नमस्ते, ${hospitalName} में आपका स्वागत है। आज मैं आपकी क्या सहायता कर सकता हूँ?`,
+      fallback: 'कृपया अपना नाम, फ़ोन नंबर और पसंदीदा समय छोड़ दें। क्लिनिक खुलने पर हमारी टीम आपको वापस कॉल करेगी।',
+    },
+    Tamil: {
+      greeting: `வணக்கம், ${hospitalName}-க்கு உங்களை வரவேற்கிறோம். இன்று நான் உங்களுக்கு எவ்வாறு உதவ முடியும்?`,
+      fallback: 'தயவுசெய்து உங்கள் பெயர், தொலைபேசி எண் மற்றும் விருப்பமான நேரத்தைக் குறிப்பிடவும். கிளினிக் மீண்டும் திறந்தவுடன் எங்கள் குழு உங்களைத் தொடர்பு கொள்ளும்.',
+    },
+    Telugu: {
+      greeting: `నమస్కారం, ${hospitalName} కి స్వాగతం. ఈ రోజు నేను మీకు ఎలా సహాయపడగలను?`,
+      fallback: 'దయచేసి మీ పేరు, ఫోన్ నంబర్ మరియు మీకు అనుకూలమైన సమయాన్ని తెలియజేయండి. క్లినిక్ తిరిగి తెరిచిన తర్వాత మా బృందం మీకు తిరిగి కాల్ చేస్తుంది.',
+    },
+    Kannada: {
+      greeting: `ನಮಸ್ಕಾರ, ${hospitalName} ಗೆ ಸ್ವಾಗತ. ಇಂದು ನಾನು ನಿಮಗೆ ಹೇಗೆ ಸಹಾಯ ಮಾಡಬಹುದು?`,
+      fallback: 'ದಯವಿಟ್ಟು ನಿಮ್ಮ ಹೆಸರು, ಫೋನ್ ಸಂಖ್ಯೆ ಮತ್ತು ನಿಮಗೆ ಅನುಕೂಲಕರವಾದ ಸಮಯವನ್ನು ತಿಳಿಸಿ. ಕ್ಲಿನಿಕ್ ಮತ್ತೆ ತೆರೆದ ನಂತರ ನಮ್ಮ ತಂಡವು ನಿಮಗೆ ಮರಳಿ ಕರೆ ಮಾಡುತ್ತದೆ.',
+    },
+    Marathi: {
+      greeting: `नमस्कार, ${hospitalName} मध्ये आपले स्वागत आहे. आज मी तुम्हाला कशी मदत करू शकतो?`,
+      fallback: 'कृपया तुमचे नाव, फोन नंबर आणि सोयीची वेळ सांगा. क्लिनिक पुन्हा उघडल्यावर आमची टीम तुम्हाला परत कॉल करेल.',
+    },
+  }
+  return templates[lang] ?? templates.English
+}
+const defaultAISettingsFor = (hospitalName: string, aiNumber: string): AISettingsRow => {
+  const { greeting, fallback } = getLanguageTemplates('English', hospitalName)
+  return {
+    ai_number: aiNumber,
+    greeting_message: greeting,
+    language: 'English',
+    voice_type: 'Aria · Warm & professional',
+    after_hours_fallback: fallback,
+  }
+}
 const defaultHospital = {
-  name: 'City Care Hospital', category: 'Multi-Specialty', registration: 'MH-HOSP-2026-0148', phone: '+91 20 4567 1200',
-  city: 'Pune', state: 'Maharashtra', address: '14 Residency Road, Shivajinagar, Pune 411005',
-  contact: 'Sunita Rao', designation: 'Hospital Administrator', email: 'admin@citycarehospital.in', adminEmail: '', tempPassword: '', mobile: '+91 98450 12374',
-  aiNumber: '+91 80 4567 1201', agent: 'Aria', emergency: '+91 80 4567 1299', language: 'English',
+  name: '', category: 'Multi-Specialty', registration: '', phone: '',
+  city: '', state: '', address: '',
+  contact: '', designation: 'Hospital Administrator', email: '', adminEmail: '', tempPassword: '', mobile: '',
+  aiNumber: '', agent: '', emergency: '', language: 'English',
   languages: ['English', 'Hindi', 'Tamil'], departments: specialties.slice(0, 4), plan: 'Professional', cycle: 'Monthly',
 }
 function PlanCards({ value, onChange }: { value: string; onChange: (value: string) => void }) {
   return <div className="grid gap-3 sm:grid-cols-3">{plans.map(([title, price, label]) => <button key={title} type="button" aria-pressed={value === title} onClick={() => onChange(title)} className={`relative min-w-0 rounded-xl border p-4 text-left ${value === title ? 'border-brand bg-[#f4fbfa] ring-1 ring-brand' : 'border-line hover:bg-canvas'}`}><span className="block font-semibold">{title}</span>{value === title && <span className={`${center} absolute top-3 right-3 size-5 rounded-full bg-brand text-white`}><Icon name="check" size={13} /></span>}<span className="mt-2 block text-lg font-bold">{price}{price !== 'Custom' && <small className="ml-1 text-xs font-medium text-muted">/ mo</small>}</span><span className="mt-0.5 block text-xs text-muted">{label}</span></button>)}</div>
 }
 function Onboard({ draft, onDraft, cancel, onCreate, notify }: { draft: OnboardData | null; onDraft: (item: OnboardData) => void; cancel: () => void; onCreate: (item: OnboardData) => Promise<boolean>; notify: (text: string) => void }) {
-  const [value, setValue] = useState(draft ?? defaultHospital)
+  const [value, setValue] = useState<OnboardData>(() => ({
+    ...(draft ?? defaultHospital),
+    tempPassword: draft?.tempPassword?.trim() ? draft.tempPassword : generateTempPassword(),
+  }))
   const [step, setStep] = useState(2)
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const sections = useRef<Array<HTMLElement | null>>([])
   const update = <K extends keyof OnboardData,>(key: K, next: OnboardData[K]) => { setValue(old => ({ ...old, [key]: next })); setError('') }
-  const input = (key: Exclude<keyof OnboardData, 'languages' | 'departments'>, label: string, type = 'text') => <Field label={label}><input type={type} required className={`${field} w-full`} value={value[key]} onChange={e => update(key, e.target.value)} /></Field>
+  const inputPlaceholders: Partial<Record<Exclude<keyof OnboardData, 'languages' | 'departments'>, string>> = {
+    name: 'e.g., City Care Hospital',
+    registration: 'e.g., MH-HOSP-2026-0148 (Optional)',
+    phone: 'e.g., +91 20 4567 1200',
+    city: 'e.g., Pune',
+    state: 'e.g., Maharashtra',
+    contact: 'e.g., Sunita Rao',
+    email: 'e.g., name@hospital.com',
+    mobile: '+91 98765 43210',
+    aiNumber: '+91 98765 43210',
+    agent: 'e.g., Aria',
+    emergency: '+91 98765 43210',
+  }
+  const input = (key: Exclude<keyof OnboardData, 'languages' | 'departments'>, label: string, type = 'text') => {
+    const required = key === 'name' || key === 'contact' || key === 'aiNumber'
+    return <Field label={required ? <>{label} <span className="text-red-600">*</span></> : label}><input type={type} required={required} placeholder={inputPlaceholders[key]} className={`${field} w-full`} value={value[key]} onChange={e => update(key, e.target.value)} /></Field>
+  }
   const select = (key: 'category' | 'designation' | 'language' | 'cycle', label: string, options: string[]) => <Field label={label}><Select value={value[key]} onChange={next => { update(key, next); if (key === 'language' && !value.languages.includes(next)) update('languages', [...value.languages, next]) }} label={label} options={options} /></Field>
   const tags = (key: 'languages' | 'departments', label: string, options: string[]) => <div className="sm:col-span-2"><p className="mb-2 font-medium text-muted">{label}</p><div className="flex flex-wrap gap-2">{options.map(option => <button type="button" key={option} aria-pressed={value[key].includes(option)} onClick={() => { if (key === 'languages' && option === value.language) return; update(key, value[key].includes(option) ? value[key].filter(item => item !== option) : [...value[key], option]) }} className={`${center} min-h-9 rounded-full border px-3 font-medium ${value[key].includes(option) ? 'border-teal-200 bg-mint text-deep' : 'border-line text-slate-700 hover:bg-canvas'}`}><Icon name={value[key].includes(option) ? 'check' : 'plus'} size={13} />{option}</button>)}</div></div>
   const jump = (index: number) => { setStep(index); sections.current[index]?.scrollIntoView({ block: 'start', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); sections.current[index]?.focus({ preventScroll: true }) }
-  const validAI = /^\+?[\d\s()-]{8,}$/.test(value.aiNumber)
-  const checks: [string, boolean][] = [['Hospital details', [value.name, value.registration, value.phone, value.city, value.state, value.address].every(item => !!item.trim())], ['Admin contact', !!(value.contact.trim() && value.email.includes('@') && value.mobile.trim())], ['AI number assigned', validAI], ['Departments & languages', !!(value.departments.length && value.languages.length)], ['Plan selected', !!value.plan]]
+  const validAI = /^\+?[\d\s()-]+$/.test(value.aiNumber.trim()) && value.aiNumber.replace(/\D/g, '').length >= 8
+  const validAdminEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.adminEmail.trim())
+  const validTempPassword = value.tempPassword.trim().length >= 6
+  const checks: [string, boolean][] = [
+    ['Hospital Name', !!value.name.trim()],
+    ['Full Name', !!value.contact.trim()],
+    ['Admin Login Email', validAdminEmail],
+    ['Temporary Password', validTempPassword],
+    ['Assigned AI Number', validAI],
+  ]
+  const canSubmit = checks.every(([, valid]) => valid)
   const copyTempPassword = async () => {
     if (!value.tempPassword.trim()) { notify('Generate or enter a temporary password first.'); return }
     try { await navigator.clipboard.writeText(value.tempPassword); notify('Temporary password copied') } catch { notify('Could not copy password.') }
   }
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (!checks.every(([, valid]) => valid)) { setError('Complete the hospital details, assigned number, and department selections.'); return }
-    if (value.tempPassword.trim() && !value.adminEmail.trim()) { setError('Enter an Admin Login Email to create a login account with this temporary password.'); return }
-    if (value.tempPassword.trim() && value.tempPassword.trim().length < 6) { setError('Temporary password must be at least 6 characters.'); return }
+    if (!value.adminEmail.trim()) { setError('Admin Login Email is required to create the hospital login account.'); return }
+    if (!validAdminEmail) { setError('Enter a valid Admin Login Email address.'); return }
+    if (!value.tempPassword.trim()) { setError('Temporary Password is required.'); return }
+    if (!validTempPassword) { setError('Temporary Password must be at least 6 characters.'); return }
+    if (!checks.every(([, valid]) => valid)) { setError('Complete all required fields before creating the hospital.'); return }
     setSubmitting(true)
     try { await onCreate(value) } finally { setSubmitting(false) }
   }
   const stepNames = ['Hospital Details', 'Admin Contact', 'AI Setup', 'Plan & Billing']
   const blocks: [string, string, ReactNode][] = [
-    ['Hospital Information', 'Legal and contact details of the healthcare client', <>{input('name', 'Hospital Name')}{select('category', 'Category', categories)}{input('registration', 'Registration Number')}{input('phone', 'Main Phone', 'tel')}{input('city', 'City')}{input('state', 'State')}<div className="sm:col-span-2"><Field label="Full Address"><textarea required className={`${field} min-h-16 w-full py-2`} value={value.address} onChange={e => update('address', e.target.value)} /></Field></div></>],
-    ['Primary Admin Contact', 'The person who manages this hospital on the portal', <>{input('contact', 'Full Name')}{select('designation', 'Designation', ['Hospital Administrator', 'Medical Director', 'Operations Manager'])}{input('email', 'Work Email', 'email')}{input('mobile', 'Mobile Number', 'tel')}<Field label="Admin Login Email (optional)"><input type="email" placeholder="login@hospital.com" className={`${field} w-full`} value={value.adminEmail} onChange={e => update('adminEmail', e.target.value)} /></Field><Field label="Temporary Password (optional)"><div className="flex items-center gap-2"><input type="text" placeholder="Med@1234" className={`${field} min-w-0 flex-1 font-mono`} value={value.tempPassword} onChange={e => update('tempPassword', e.target.value)} /><Button onClick={() => update('tempPassword', generateTempPassword())}>Generate</Button><IconButton icon="copy" boxed label="Copy temporary password" onClick={() => { void copyTempPassword() }} /></div></Field><p className="text-xs text-muted sm:col-span-2">Enter both fields to automatically create the hospital’s Supabase Auth login without signing you out.</p></>],
+    ['Hospital Information', 'Legal and contact details of the healthcare client', <>{input('name', 'Hospital Name')}{select('category', 'Category', categories)}{input('registration', 'Registration Number (Optional)')}{input('phone', 'Main Phone', 'tel')}{input('city', 'City')}{input('state', 'State')}<div className="sm:col-span-2"><Field label="Full Address"><textarea placeholder="e.g., 14 Residency Road, Shivajinagar, Pune 411005" className={`${field} min-h-16 w-full py-2`} value={value.address} onChange={e => update('address', e.target.value)} /></Field></div></>],
+    ['Primary Admin Contact', 'The person who manages this hospital on the portal', <>{input('contact', 'Full Name')}{select('designation', 'Designation', ['Hospital Administrator', 'Medical Director', 'Operations Manager'])}{input('email', 'Work Email', 'email')}{input('mobile', 'Mobile Number', 'tel')}<Field label={<>Admin Login Email <span className="text-red-600">*</span></>}><input type="email" required placeholder="admin@hospital.com" className={`${field} w-full`} value={value.adminEmail} onChange={e => update('adminEmail', e.target.value)} /></Field><Field label={<>Temporary Password <span className="text-red-600">*</span></>}><div className="flex items-center gap-2"><input type="text" required minLength={6} placeholder="Med@1234" className={`${field} min-w-0 flex-1 font-mono`} value={value.tempPassword} onChange={e => update('tempPassword', e.target.value)} /><Button onClick={() => update('tempPassword', generateTempPassword())}>Generate</Button><IconButton icon="copy" boxed label="Copy temporary password" onClick={() => { void copyTempPassword() }} /></div></Field><p className="text-xs text-muted sm:col-span-2">Required to automatically create the hospital’s Supabase Auth login without signing you out.</p></>],
     ['AI Receptionist Setup', 'Number, voice identity, languages and departments the AI will handle', <><div className="flex items-end gap-2"><div className="flex-1">{input('aiNumber', 'Assigned AI Number', 'tel')}</div><div className="flex h-10 items-center"><Badge dot tone={validAI ? 'green' : 'amber'}>{validAI ? 'Format valid' : 'Check number'}</Badge></div></div>{input('agent', 'AI Agent Name')}{input('emergency', 'Emergency Escalation Number', 'tel')}{select('language', 'Primary Language', languages)}{tags('languages', 'Languages', languages)}{tags('departments', 'Departments', specialties)}</>],
     ['Plan & Billing', 'Choose the subscription this hospital starts on', <><div className="sm:col-span-2"><PlanCards value={value.plan} onChange={plan => update('plan', plan)} /></div>{select('cycle', 'Billing Cycle', ['Monthly', 'Annually'])}</>],
   ]
   return <form onSubmit={e => { void submit(e) }}>
-    <Heading title="Onboard New Hospital" subtitle="Set up a new healthcare client and assign its AI receptionist number"><Button onClick={() => onDraft(value)}>Save as Draft</Button><Button icon="check" primary type="submit" disabled={submitting}>{submitting ? 'Creating...' : 'Create Hospital'}</Button></Heading>
+    <Heading title="Onboard New Hospital" subtitle="Set up a new healthcare client and assign its AI receptionist number"><Button onClick={() => onDraft(value)}>Save as Draft</Button><Button icon="check" primary type="submit" disabled={submitting || !canSubmit}>{submitting ? 'Creating...' : 'Create Hospital'}</Button></Heading>
     <div className={`${panel} mb-6 grid grid-cols-2 gap-3 p-5 xl:grid-cols-4`}>{stepNames.map((name, i) => <button type="button" key={name} aria-current={i === step ? 'step' : undefined} onClick={() => jump(i)} className="flex min-h-11 items-center gap-3 rounded-lg text-left hover:bg-canvas"><span className={`${center} size-9 rounded-full border font-bold ${i < step ? 'border-brand bg-brand text-white' : i === step ? 'border-2 border-brand text-deep' : 'border-line bg-soft text-muted'}`}>{i < step ? <Icon name="check" /> : i + 1}</span><span><span className={`block text-xs font-bold ${i <= step ? 'text-deep' : 'text-muted'}`}>{i === step ? 'CURRENT' : `STEP ${i + 1}`}</span><span className="font-semibold">{name}</span></span></button>)}</div>
     {error && <p role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-red-700">{error}</p>}
     <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,2.06fr)_minmax(0,1fr)]"><div className="space-y-6">{blocks.map(([title, subtitle, content], i) => <section key={title} tabIndex={-1} ref={element => { sections.current[i] = element }} className={`${panel} scroll-mt-20 overflow-hidden ${step === i ? 'border-teal-300' : ''}`}><div className="flex items-start gap-3 border-b border-line px-6 py-5"><span className={`${center} size-7 rounded-full text-xs font-bold ${i <= step ? 'bg-brand text-white' : 'bg-soft text-muted'}`}>{i + 1}</span><div><h2 className="text-base font-semibold">{title}</h2><p className="text-xs text-muted">{subtitle}</p></div></div><div className="grid gap-5 p-6 sm:grid-cols-2">{content}</div></section>)}</div>
-      <aside className={`${panel} xl:sticky xl:top-22`}><div className="border-b border-line p-6"><h2 className="text-base font-semibold">Onboarding Summary</h2><p className="mt-1 text-xs text-muted">{checks.filter(([, done]) => done).length} of 5 steps complete</p><progress max={5} value={checks.filter(([, done]) => done).length} aria-label="Onboarding progress" className="mt-3 h-2 w-full overflow-hidden rounded-full [&::-moz-progress-bar]:bg-brand [&::-webkit-progress-bar]:bg-soft [&::-webkit-progress-value]:bg-brand" /></div>
-        <div className="space-y-4 p-6">{[...checks, ['Activation review', false] as [string, boolean]].map(([label, done]) => <div key={label} className="flex items-center gap-3"><span className={`${center} size-6 rounded-full border ${done ? 'border-emerald-200 bg-emerald-50 text-deep' : 'border-line bg-soft text-muted'}`}><Icon name={done ? 'check' : 'disc'} size={12} /></span><span className={done ? '' : 'text-muted'}>{label}</span></div>)}<p className="rounded-lg border border-teal-100 bg-mint p-3 text-muted">The hospital goes live after its AI number is verified and the plan is activated.</p><Button primary icon="check" type="submit" disabled={submitting} className="w-full">{submitting ? 'Creating...' : 'Create Hospital'}</Button><button type="button" onClick={cancel} className="min-h-10 w-full rounded-lg font-medium text-muted hover:bg-canvas">Cancel</button></div>
+      <aside className={`${panel} xl:sticky xl:top-22`}><div className="border-b border-line p-6"><h2 className="text-base font-semibold">Onboarding Summary</h2><p className="mt-1 text-xs text-muted">{checks.filter(([, done]) => done).length} of {checks.length} steps complete</p><progress max={checks.length} value={checks.filter(([, done]) => done).length} aria-label="Onboarding progress" className="mt-3 h-2 w-full overflow-hidden rounded-full [&::-moz-progress-bar]:bg-brand [&::-webkit-progress-bar]:bg-soft [&::-webkit-progress-value]:bg-brand" /></div>
+        <div className="space-y-4 p-6">{[...checks, ['Activation review', false] as [string, boolean]].map(([label, done]) => <div key={label} className="flex items-center gap-3"><span className={`${center} size-6 rounded-full border ${done ? 'border-emerald-200 bg-emerald-50 text-deep' : 'border-line bg-soft text-muted'}`}><Icon name={done ? 'check' : 'disc'} size={12} /></span><span className={done ? '' : 'text-muted'}>{label}</span></div>)}<p className="rounded-lg border border-teal-100 bg-mint p-3 text-muted">The hospital goes live after its AI number is verified and the plan is activated.</p><Button primary icon="check" type="submit" disabled={submitting || !canSubmit} className="w-full">{submitting ? 'Creating...' : 'Create Hospital'}</Button><button type="button" onClick={cancel} className="min-h-10 w-full rounded-lg font-medium text-muted hover:bg-canvas">Cancel</button></div>
       </aside>
     </div>
   </form>
 }
 
-function AISettings({ value, loading, error, onRetry, currentAiNumber, hospitalLabel, onSave, notify }: { value: AISettingsRow; loading: boolean; error: string; onRetry: () => void; currentAiNumber: string; hospitalLabel?: string; onSave: (value: AISettingsRow) => Promise<boolean>; notify: (text: string) => void }) {
+function AISettings({ value, loading, error, onRetry, currentAiNumber, hospitalName, hospitalLabel, onSave, notify }: { value: AISettingsRow; loading: boolean; error: string; onRetry: () => void; currentAiNumber: string; hospitalName: string; hospitalLabel?: string; onSave: (value: AISettingsRow) => Promise<boolean>; notify: (text: string) => void }) {
   const [draft, setDraft] = useState(value)
   const [saving, setSaving] = useState(false)
   useEffect(() => { setDraft(value) }, [value])
   const set = <K extends keyof AISettingsRow,>(key: K, next: AISettingsRow[K]) => setDraft(old => ({ ...old, [key]: next }))
+  const handleLanguageChange = (nextLang: string) => {
+    const { greeting, fallback } = getLanguageTemplates(nextLang, hospitalName)
+    setDraft(old => ({
+      ...old,
+      language: nextLang,
+      greeting_message: greeting,
+      after_hours_fallback: fallback,
+    }))
+  }
   const voicePresets = ['Aria · Warm & professional', 'Mira · Calm & clear', 'Dev · Friendly & direct']
   const voiceOptions = Array.from(new Set([...voicePresets, ...(draft.voice_type ? [draft.voice_type] : [])]))
   const languageOptions = Array.from(new Set([...languages, ...(draft.language ? [draft.language] : [])]))
@@ -1664,7 +1735,7 @@ function AISettings({ value, loading, error, onRetry, currentAiNumber, hospitalL
         <section className={panel}>
           <div className="border-b border-line px-6 py-5"><h2 className="text-base font-semibold">AI Receptionist</h2><p className="mt-1 text-muted">Manage how your assistant greets callers on {currentAiNumber || 'your AI line'}.</p></div>
           <div className="grid gap-4 p-6 sm:grid-cols-2">
-            <Field label="Primary Language"><Select label="Primary Language" options={languageOptions} value={draft.language} onChange={next => set('language', next)} /></Field>
+            <Field label="Primary Language"><Select label="Primary Language" options={languageOptions} value={draft.language} onChange={handleLanguageChange} /></Field>
             <Field label="Voice Type"><Select label="Voice Type" options={voiceOptions} value={draft.voice_type} onChange={next => set('voice_type', next)} /></Field>
             <div className="flex items-end sm:col-span-2"><Button icon="play" onClick={preview}>Preview Voice</Button></div>
             <div className="sm:col-span-2"><Field label="Greeting Message"><textarea className={`${field} min-h-24 w-full py-3`} value={draft.greeting_message} onChange={e => set('greeting_message', e.target.value)} /></Field></div>
