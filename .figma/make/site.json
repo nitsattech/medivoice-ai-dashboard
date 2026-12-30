@@ -1,0 +1,11 @@
+{
+  "title": "medAI",
+  "description": "Manage appointments, call logs, doctors, AI settings, and billing in one interactive dashboard for healthcare teams, with clear KPIs and streamlined operations.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}
