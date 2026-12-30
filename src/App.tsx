@@ -185,7 +185,7 @@ function recording(call: CallLog) {
   anchor.click()
 }
 
-const clinicNav = [['Overview', 'grid'], ['Appointments', 'calendar'], ['Call Logs & Recordings', 'phone'], ['Doctors & Timings', 'user'], ['AI Settings', 'bot'], ['Billing & Usage', 'card'], ['Super Admin', 'building']]
+const clinicNav = [['Overview', 'grid'], ['Appointments', 'calendar'], ['Call Logs & Recordings', 'phone'], ['Doctors & Timings', 'user'], ['AI Settings', 'bot'], ['Billing & Usage', 'card'], ['Settings', 'gear'], ['Super Admin', 'building']]
 const adminNav = [['Overview', 'disc'], ['Hospitals Directory', 'building'], ['Call Analytics', 'chart'], ['Billing & Subscriptions', 'file'], ['AI Voice Configuration', 'sliders'], ['Settings', 'gear']]
 type Route = { page: string; admin: boolean }
 function routeFromHash(): Route {
@@ -204,6 +204,8 @@ function Dialog({ modal, close }: { modal: Modal; close: () => void }) {
 function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [resetEmail, setResetEmail] = useState('')
+  const [view, setView] = useState<'login' | 'reset' | 'sent'>('login')
   const [showPassword, setShowPassword] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
@@ -232,53 +234,144 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
       setSubmitting(false)
     }
   }
+  const handleReset = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setError('')
+    const normalizedEmail = resetEmail.trim().toLowerCase()
+    if (!normalizedEmail) {
+      setError('Enter your account email address.')
+      return
+    }
+    setSubmitting(true)
+    try {
+      const isSuperAdminEmail = normalizedEmail === 'admin@medivoice.ai' || normalizedEmail.endsWith('@medivoice.ai')
+      if (!isSuperAdminEmail) {
+        const { data: hospital, error: lookupError } = await supabase
+          .from('hospitals')
+          .select('id')
+          .ilike('admin_email', normalizedEmail)
+          .maybeSingle()
+        if (lookupError) {
+          setError(`Unable to verify this email address: ${lookupError.message}`)
+          return
+        }
+        if (!hospital) {
+          setError('No account found with this email address. Please contact Super Admin.')
+          return
+        }
+      }
+      const { error: resetError } = await supabase.auth.resetPasswordForEmail(normalizedEmail, {
+        redirectTo: window.location.origin,
+      })
+      if (resetError) {
+        setError(resetError.message)
+        return
+      }
+      setView('sent')
+    } catch {
+      setError('Unable to send a password reset link right now. Please try again.')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+  const returnToLogin = () => {
+    setView('login')
+    setError('')
+  }
   return <main className="grid min-h-screen place-items-center bg-canvas p-5">
     <div className={`${panel} w-full max-w-[420px] overflow-hidden`}>
       <div className="border-b border-line bg-white px-8 pt-8 pb-6 text-center">
         <div className={`${center} mx-auto mb-4 size-12 rounded-xl bg-brand text-white shadow-sm`}><Icon name="mic" size={22} /></div>
         <h1 className="text-2xl font-bold tracking-[-0.035em] text-ink">MediVoice AI</h1>
-        <p className="mt-1.5 text-sm text-muted">Sign in to manage your AI receptionist portal</p>
+        <p className="mt-1.5 text-sm text-muted">{view === 'login' ? 'Sign in to manage your AI receptionist portal' : 'Secure access to your AI receptionist portal'}</p>
       </div>
-      <form className="space-y-4 p-8" onSubmit={e => { void handleSubmit(e) }}>
+      {view === 'login' ? <form className="space-y-4 p-8" onSubmit={e => { void handleSubmit(e) }}>
         {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-700">{error}</div>}
         <Field label="Email address">
-          <input
-            type="email"
-            autoComplete="email"
-            required
-            placeholder="name@hospital.com"
-            className={`${field} w-full`}
-            value={email}
-            onChange={e => { setEmail(e.target.value); setError('') }}
-          />
+          <input type="email" autoComplete="email" required placeholder="name@hospital.com" className={`${field} w-full`} value={email} onChange={e => { setEmail(e.target.value); setError('') }} />
         </Field>
-        <Field label="Password">
+        <div>
+          <div className="mb-1.5 flex items-center justify-between gap-2 text-sm font-medium text-muted">
+            <label htmlFor="login-password">Password</label>
+            <button type="button" className="text-xs font-semibold text-deep hover:underline" onClick={() => { setResetEmail(email); setView('reset'); setError('') }}>Forgot password?</button>
+          </div>
           <div className="relative">
-            <input
-              type={showPassword ? 'text' : 'password'}
-              autoComplete="current-password"
-              required
-              placeholder="Enter your password"
-              className={`${field} w-full pr-10`}
-              value={password}
-              onChange={e => { setPassword(e.target.value); setError('') }}
-            />
-            <button
-              type="button"
-              aria-label={showPassword ? 'Hide password' : 'Show password'}
-              onClick={() => setShowPassword(value => !value)}
-              className={`${center} absolute top-1/2 right-1.5 size-8 -translate-y-1/2 rounded-md text-muted hover:bg-soft`}
-            >
+            <input id="login-password" type={showPassword ? 'text' : 'password'} autoComplete="current-password" required placeholder="Enter your password" className={`${field} w-full pr-10`} value={password} onChange={e => { setPassword(e.target.value); setError('') }} />
+            <button type="button" aria-label={showPassword ? 'Hide password' : 'Show password'} onClick={() => setShowPassword(value => !value)} className={`${center} absolute top-1/2 right-1.5 size-8 -translate-y-1/2 rounded-md text-muted hover:bg-soft`}>
               <Icon name="eye" size={16} />
             </button>
           </div>
-        </Field>
+        </div>
         <Button primary type="submit" disabled={submitting} className="mt-2 w-full">
           {submitting ? 'Signing in...' : 'Sign In'}
         </Button>
         <p className="pt-2 text-center text-xs text-muted">Access is granted to Super Admins and assigned hospital administrators.</p>
-      </form>
+      </form> : view === 'reset' ? <form className="space-y-4 p-8" onSubmit={e => { void handleReset(e) }}>
+        <div><h2 className="text-lg font-bold">Reset Password</h2><p className="mt-1 text-sm text-muted">Enter your login email and we’ll send you a secure reset link.</p></div>
+        {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-700">{error}</div>}
+        <Field label="Email address">
+          <input type="email" autoComplete="email" required placeholder="name@hospital.com" className={`${field} w-full`} value={resetEmail} onChange={e => { setResetEmail(e.target.value); setError('') }} />
+        </Field>
+        <Button primary type="submit" disabled={submitting} className="w-full">{submitting ? 'Sending...' : 'Send Reset Link'}</Button>
+        <button type="button" onClick={returnToLogin} className="min-h-10 w-full rounded-lg text-sm font-semibold text-deep hover:bg-canvas">Back to sign in</button>
+      </form> : <div className="space-y-4 p-8">
+        <h2 className="text-lg font-bold">Reset Password</h2>
+        <p role="status" className="rounded-lg border border-teal-200 bg-mint px-3.5 py-3 text-sm text-deep">Check your email for the password reset link</p>
+        <button type="button" onClick={returnToLogin} className="min-h-10 w-full rounded-lg text-sm font-semibold text-deep hover:bg-canvas">Back to sign in</button>
+      </div>}
     </div>
+  </main>
+}
+
+function PasswordRecoveryScreen() {
+  const [password, setPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [error, setError] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [saved, setSaved] = useState(false)
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setError('')
+    if (password.length < 8) { setError('Use a password with at least 8 characters.'); return }
+    if (password !== confirmPassword) { setError('The passwords do not match.'); return }
+    setSaving(true)
+    try {
+      const { error: updateError } = await supabase.auth.updateUser({ password })
+      if (updateError) { setError(updateError.message); return }
+      setSaved(true)
+      setPassword('')
+      setConfirmPassword('')
+    } catch {
+      setError('Unable to update your password right now. Please try again.')
+    } finally {
+      setSaving(false)
+    }
+  }
+  const finish = async () => {
+    try {
+      const { error: signOutError } = await supabase.auth.signOut()
+      if (signOutError) setError(signOutError.message)
+    } catch {
+      setError('Unable to sign out right now. Please try again.')
+    }
+  }
+  return <main className="grid min-h-screen place-items-center bg-canvas p-5">
+    <section className={`${panel} w-full max-w-[420px] space-y-5 p-8`}>
+      <div className="flex items-center gap-2.5"><span className={`${center} size-10 rounded-xl bg-brand text-white`}><Icon name="mic" size={19} /></span><span className="text-lg font-bold">MediVoice AI</span></div>
+      {saved ? <>
+        <div><h1 className="text-xl font-bold">Password Updated</h1><p role="status" className="mt-2 text-sm text-muted">Your password has been updated. Sign in with your new password to continue.</p></div>
+        {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-700">{error}</div>}
+        <Button primary onClick={() => { void finish() }} className="w-full">Continue to sign in</Button>
+      </> : <>
+        <div><h1 className="text-xl font-bold">Set New Password</h1><p className="mt-1 text-sm text-muted">Choose a new password with at least 8 characters.</p></div>
+        {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-700">{error}</div>}
+        <form className="space-y-4" onSubmit={e => { void submit(e) }}>
+          <Field label="New Password"><input type="password" autoComplete="new-password" minLength={8} required className={`${field} w-full`} value={password} onChange={e => { setPassword(e.target.value); setError('') }} /></Field>
+          <Field label="Confirm Password"><input type="password" autoComplete="new-password" minLength={8} required className={`${field} w-full`} value={confirmPassword} onChange={e => { setConfirmPassword(e.target.value); setError('') }} /></Field>
+          <Button primary type="submit" disabled={saving} className="w-full">{saving ? 'Saving...' : 'Save New Password'}</Button>
+        </form>
+      </>}
+    </section>
   </main>
 }
 
@@ -306,6 +399,7 @@ export default function App() {
   const [plan, setPlan] = useState('Professional')
   const [draft, setDraft] = useState<OnboardData | null>(null)
   const [authLoading, setAuthLoading] = useState(true)
+  const [passwordRecovery, setPasswordRecovery] = useState(false)
   const [authUser, setAuthUser] = useState<{ id: string; email: string } | null>(null)
   const [userRole, setUserRole] = useState<'super_admin' | 'hospital_admin' | 'unauthorized' | null>(null)
   const [assignedHospital, setAssignedHospital] = useState<Hospital | null>(null)
@@ -391,9 +485,15 @@ export default function App() {
       if (active) setAuthLoading(false)
     }
     void init()
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        setPasswordRecovery(true)
+        setAuthLoading(false)
+        return
+      }
       const user = session?.user
       if (!user?.email) {
+        setPasswordRecovery(false)
         resolvedUserRef.current = null
         setAuthUser(null)
         setUserRole(null)
@@ -879,6 +979,7 @@ export default function App() {
     : callLogs.filter(item => matches(query, [item.patient_name, item.patient_phone, item.doctor_name, item.ai_number, item.status, item.transcript])).map(item => ({ id: item.id, label: item.patient_name || 'Unknown Caller', sub: item.doctor_name || item.patient_phone, select: () => { setQuery(''); showCallDetails(item) } }))
   const searchPlaceholder = admin ? 'Search hospitals, numbers, or records...' : page === 'Call Logs & Recordings' ? 'Search calls, numbers, or transcripts...' : page === 'Doctors & Timings' ? 'Search doctors, departments, or slots...' : 'Search patients, doctors, or appointments...'
   const brand = <><span className={`${center} size-9 rounded-xl bg-brand text-white`}><Icon name="mic" size={18} /></span><span className="text-lg font-bold tracking-[-0.035em]">MediVoice AI</span></>
+  if (passwordRecovery) return <PasswordRecoveryScreen />
   if (authLoading) return <main className="grid min-h-screen place-items-center bg-canvas p-5"><div className={`${panel} flex flex-col items-center gap-3 p-8 text-center`}><div className="flex items-center gap-2.5">{brand}</div><p className="text-sm text-muted">Checking your session...</p></div></main>
   if (!authUser) return <LoginScreen onSuccess={email => { resolvedUserRef.current = email.toLowerCase(); setAuthLoading(true); void resolveRole(email).finally(() => setAuthLoading(false)) }} />
   if (userRole === 'unauthorized') return <main className="grid min-h-screen place-items-center bg-canvas p-5"><div className={`${panel} w-full max-w-md space-y-5 p-8`}><div className="flex items-center gap-2.5">{brand}</div><h1 className="text-xl font-bold">Account not linked to a hospital</h1><p className="text-sm text-muted">{authError || `The account ${authUser.email} is not assigned as a Super Admin or Hospital Admin.`}</p><Button primary onClick={signOut} className="w-full">Sign Out</Button></div></main>
@@ -924,8 +1025,9 @@ export default function App() {
         {!admin && <button onClick={() => go('AI Settings')} className="hidden sm:block"><Badge dot tone={!activeHospital || activeHospital.status === 'Active' ? 'green' : 'gray'}>{!activeHospital || activeHospital.status === 'Active' ? 'AI Agent: Online • Live' : 'AI Agent: Paused'}</Badge></button>}
         <div className="relative"><IconButton icon="bell" label="Notifications" boxed onClick={() => setMenu(menu === 'alerts' ? '' : 'alerts')}><span className="absolute top-2 right-2 size-2.5 rounded-full border-2 border-white bg-red-500" /></IconButton>
           {menu === 'alerts' && <div className={`${panel} absolute top-12 right-0 w-64 p-4`}><p className="mb-2 font-semibold">Notifications</p><p className="text-muted">You’re viewing the demo workspace. There are no new alerts.</p></div>}</div>
-        {admin ? <><IconButton icon="help" label="Help" boxed onClick={() => setModal({ title: 'Super Admin Help', content: <p className="text-muted">Use the directory to manage hospitals or start onboarding.</p> })} /><div className="hidden items-center gap-2 rounded-lg border border-line px-3 py-2.5 text-slate-700 xl:flex"><Icon name="calendar" size={15} />{formatDate(day(), true)}</div></> : <div className="relative border-l border-line pl-2.5 sm:pl-4"><button className="flex min-h-11 items-center gap-2.5 font-semibold" aria-expanded={menu === 'account'} onClick={() => setMenu(menu === 'account' ? '' : 'account')}><span className={`${center} size-9 rounded-full bg-[#c7f8ee] text-deep`}>{initials(activeHospitalName)}</span><span className="hidden xl:inline">{activeHospitalName}</span>{isSuperAdmin && previewHospital && <Badge tone="teal">Preview</Badge>}<Icon name="down" size={14} className="text-muted" /></button>
-          {menu === 'account' && <div className={`${panel} absolute top-12 right-0 w-56 p-2`}><p className="truncate border-b border-line px-2 pt-1 pb-2 text-xs text-muted">{authUser.email}</p>{isSuperAdmin && <button className="mt-1 block w-full rounded-lg p-2 text-left hover:bg-canvas" onClick={backToSuperAdmin}>← Back to Super Admin</button>}<button className="mt-1 block w-full rounded-lg p-2 text-left hover:bg-canvas" onClick={signOut}>Log out</button></div>}</div>}
+        {admin && <><IconButton icon="help" label="Help" boxed onClick={() => setModal({ title: 'Super Admin Help', content: <p className="text-muted">Use the directory to manage hospitals or start onboarding.</p> })} /><div className="hidden items-center gap-2 rounded-lg border border-line px-3 py-2.5 text-slate-700 xl:flex"><Icon name="calendar" size={15} />{formatDate(day(), true)}</div></>}
+        <div className="relative border-l border-line pl-2.5 sm:pl-4"><button type="button" className="flex min-h-11 items-center gap-2.5 font-semibold" aria-expanded={menu === 'account'} onClick={() => setMenu(menu === 'account' ? '' : 'account')}><span className={`${center} size-9 rounded-full ${admin ? 'bg-brand text-white' : 'bg-[#c7f8ee] text-deep'}`}>{admin ? 'AC' : initials(activeHospitalName)}</span><span className="hidden xl:inline">{admin ? 'Admin Console' : activeHospitalName}</span>{isSuperAdmin && previewHospital && <Badge tone="teal">Preview</Badge>}<Icon name="down" size={14} className="text-muted" /></button>
+          {menu === 'account' && <div className={`${panel} absolute top-12 right-0 w-56 p-2`}><p className="truncate border-b border-line px-2 pt-1 pb-2 text-xs text-muted">{authUser.email}</p><button type="button" className="mt-1 block w-full rounded-lg p-2 text-left hover:bg-canvas" onClick={() => go('Settings')}>Account &amp; Security</button>{isSuperAdmin && !admin && <button type="button" className="mt-1 block w-full rounded-lg p-2 text-left hover:bg-canvas" onClick={backToSuperAdmin}>← Back to Super Admin</button>}<button type="button" className="mt-1 block w-full rounded-lg p-2 text-left hover:bg-canvas" onClick={signOut}>Log out</button></div>}</div>
       </div>
     </header>
     <main className="p-4 sm:p-8">
@@ -933,7 +1035,8 @@ export default function App() {
       {!admin && page === 'Appointments' && <Appointments callLogs={callLogs} loading={callLogsLoading} error={callLogsError} onRetry={() => void fetchCallLogs()} query={query} onNew={() => appointmentForm()} exportLogs={items => exportCallLogs(items, 'medivoice-appointments.csv')} onView={showCallDetails} />}
       {(!admin && page === 'Call Logs & Recordings' || admin && page === 'Call Analytics') && <Calls callLogs={callLogs} loading={callLogsLoading} error={callLogsError} onRetry={() => void fetchCallLogs()} query={query} selectedId={selectedCallId} selectCall={item => { setSelectedCallId(item.id); setAutoPlay(false) }} autoPlay={autoPlay} notify={notify} exportLogs={exportCallLogs} />}
       {!admin && page === 'Doctors & Timings' && <Doctors key={hospitalScopeKey} doctors={liveDoctors} loading={doctorsLoading} error={doctorsError} onRetry={() => void fetchDoctors()} currentAiNumber={currentAiNumber} hospitalLabel={activeHospital ? `${activeHospital.name} (${activeHospital.ai_number})` : undefined} query={query} onAdd={addDoctor} onUpdate={updateDoctor} onToggleAvailable={toggleDoctorAvailable} onDelete={deleteDoctor} setModal={setModal} close={close} />}
-      {(!admin && page === 'AI Settings' || admin && ['AI Voice Configuration', 'Settings'].includes(page)) && <AISettings key={`${page}-${hospitalScopeKey}`} value={resolvedAiSettings} loading={aiSettingsLoading} error={aiSettingsError} onRetry={() => void fetchAISettings()} currentAiNumber={currentAiNumber} hospitalName={activeHospitalName} hospitalLabel={activeHospital ? `${activeHospital.name} (${activeHospital.ai_number})` : undefined} onSave={saveAISettings} notify={notify} />}
+      {(!admin && page === 'AI Settings' || admin && page === 'AI Voice Configuration') && <AISettings key={`${page}-${hospitalScopeKey}`} value={resolvedAiSettings} loading={aiSettingsLoading} error={aiSettingsError} onRetry={() => void fetchAISettings()} currentAiNumber={currentAiNumber} hospitalName={activeHospitalName} hospitalLabel={activeHospital ? `${activeHospital.name} (${activeHospital.ai_number})` : undefined} onSave={saveAISettings} notify={notify} />}
+      {page === 'Settings' && <AccountSecurity authUser={authUser} isHospitalAdmin={isHospitalAdmin} currentAiNumber={currentAiNumber} notify={notify} />}
       {(!admin && page === 'Billing & Usage' || admin && page === 'Billing & Subscriptions') && <Billing plan={plan} setPlan={next => { setPlan(next); close(); notify('Demo subscription updated') }} setModal={setModal} notify={notify} />}
       {admin && page === 'Overview' && <SuperAdminOverview hospitals={hospitals} callLogs={callLogs} loading={hospitalsLoading || callLogsLoading} error={hospitalsError || callLogsError} onRetry={() => { void fetchHospitals(); void fetchCallLogs() }} onOnboard={() => go('Onboard New Hospital')} onViewAll={() => go('Hospitals Directory')} onOpenWorkspace={openHospitalWorkspace} setModal={setModal} />}
       {admin && page === 'Hospitals Directory' && <Hospitals key={page} hospitals={hospitals} callLogs={callLogs} loading={hospitalsLoading} error={hospitalsError} onRetry={() => void fetchHospitals()} query={query} onOnboard={() => go('Onboard New Hospital')} onOpenWorkspace={openHospitalWorkspace} onToggleStatus={toggleHospitalStatus} onUpdate={updateHospital} onDelete={deleteHospital} close={close} setModal={setModal} />}
@@ -1688,6 +1791,94 @@ function Onboard({ draft, onDraft, cancel, onCreate, notify }: { draft: OnboardD
       </aside>
     </div>
   </form>
+}
+
+function AccountSecurity({ authUser, isHospitalAdmin, currentAiNumber, notify }: { authUser: { id: string; email: string }; isHospitalAdmin: boolean; currentAiNumber: string; notify: (text: string) => void }) {
+  const [newPassword, setNewPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [newEmail, setNewEmail] = useState(authUser.email)
+  const [passwordError, setPasswordError] = useState('')
+  const [emailError, setEmailError] = useState('')
+  const [savingPassword, setSavingPassword] = useState(false)
+  const [savingEmail, setSavingEmail] = useState(false)
+  useEffect(() => { setNewEmail(authUser.email) }, [authUser.email])
+  const changePassword = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setPasswordError('')
+    if (newPassword.length < 8) { setPasswordError('Use a password with at least 8 characters.'); return }
+    if (newPassword !== confirmPassword) { setPasswordError('The passwords do not match.'); return }
+    setSavingPassword(true)
+    try {
+      const { error } = await supabase.auth.updateUser({ password: newPassword })
+      if (error) { setPasswordError(error.message); return }
+      setNewPassword('')
+      setConfirmPassword('')
+      notify('Password updated successfully')
+    } catch {
+      setPasswordError('Unable to update your password right now. Please try again.')
+    } finally {
+      setSavingPassword(false)
+    }
+  }
+  const changeEmail = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setEmailError('')
+    const email = newEmail.trim().toLowerCase()
+    if (email === authUser.email.toLowerCase()) { setEmailError('Enter an email address different from your current one.'); return }
+    if (!currentAiNumber) { setEmailError('Your hospital assignment could not be verified. Please contact an administrator.'); return }
+    setSavingEmail(true)
+    try {
+      const { data: hospital, error: hospitalError } = await supabase
+        .from('hospitals')
+        .update({ admin_email: email })
+        .eq('ai_number', currentAiNumber)
+        .select('id')
+        .maybeSingle()
+      if (hospitalError) { setEmailError(`Could not update the hospital login link: ${hospitalError.message}`); return }
+      if (!hospital) { setEmailError('Could not find the hospital record linked to this account.'); return }
+      const { error: authError } = await supabase.auth.updateUser({ email })
+      if (authError) {
+        const { error: rollbackError } = await supabase
+          .from('hospitals')
+          .update({ admin_email: authUser.email })
+          .eq('ai_number', currentAiNumber)
+          .eq('admin_email', email)
+        setEmailError(rollbackError
+          ? `Could not update your login email: ${authError.message}. The hospital email rollback also failed: ${rollbackError.message}`
+          : `Could not update your login email: ${authError.message}`)
+        return
+      }
+      notify('Login email update requested. Check your email to confirm the change.')
+    } catch {
+      setEmailError('Unable to update your login email right now. Please try again.')
+    } finally {
+      setSavingEmail(false)
+    }
+  }
+  return <>
+    <Heading title="Account & Security" subtitle="Manage your login credentials and account security" />
+    <div className="grid items-start gap-6 xl:grid-cols-2">
+      <section className={panel}>
+        <div className="border-b border-line px-6 py-5"><h2 className="text-base font-semibold">Update Password</h2><p className="mt-1 text-sm text-muted">Choose a strong password with at least 8 characters.</p></div>
+        <form className="space-y-4 p-6" onSubmit={e => { void changePassword(e) }}>
+          {passwordError && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-700">{passwordError}</div>}
+          <Field label="New Password"><input type="password" autoComplete="new-password" minLength={8} required className={`${field} w-full`} value={newPassword} onChange={e => { setNewPassword(e.target.value); setPasswordError('') }} /></Field>
+          <Field label="Confirm Password"><input type="password" autoComplete="new-password" minLength={8} required className={`${field} w-full`} value={confirmPassword} onChange={e => { setConfirmPassword(e.target.value); setPasswordError('') }} /></Field>
+          <Button primary type="submit" disabled={savingPassword}>{savingPassword ? 'Updating...' : 'Update Password'}</Button>
+        </form>
+      </section>
+      {isHospitalAdmin && <section className={panel}>
+        <div className="border-b border-line px-6 py-5"><h2 className="text-base font-semibold">Update Login Email</h2><p className="mt-1 text-sm text-muted">Your hospital login email is linked to your assigned AI number.</p></div>
+        <form className="space-y-4 p-6" onSubmit={e => { void changeEmail(e) }}>
+          {emailError && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-700">{emailError}</div>}
+          <Field label="Current Email"><input type="email" readOnly className={`${field} w-full bg-canvas`} value={authUser.email} /></Field>
+          <Field label="New Email"><input type="email" autoComplete="email" required className={`${field} w-full`} value={newEmail} onChange={e => { setNewEmail(e.target.value); setEmailError('') }} /></Field>
+          <p className="text-xs text-muted">If email confirmation is enabled, verify the message sent to your new address to complete the change.</p>
+          <Button primary type="submit" disabled={savingEmail}>{savingEmail ? 'Updating...' : 'Update Login Email'}</Button>
+        </form>
+      </section>}
+    </div>
+  </>
 }
 
 function AISettings({ value, loading, error, onRetry, currentAiNumber, hospitalName, hospitalLabel, onSave, notify }: { value: AISettingsRow; loading: boolean; error: string; onRetry: () => void; currentAiNumber: string; hospitalName: string; hospitalLabel?: string; onSave: (value: AISettingsRow) => Promise<boolean>; notify: (text: string) => void }) {
