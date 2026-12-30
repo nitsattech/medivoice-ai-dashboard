@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { day, formatDate, specialties, languages, categories, plans, week, seedDoctors, makeDoctor, seedAppointments, displayTime, duration, type Appointment, type CallLog, type Doctor, type Hospital, type Schedule } from './demo'
+import { day, formatDate, specialties, languages, categories, plans, duration, type AISettingsRow, type CallLog, type DoctorRow, type Hospital } from './demo'
 import { supabase, createAuthClient } from './lib/supabase'
 
 const paths: Record<string, string> = {
@@ -289,8 +289,9 @@ export default function App() {
   const [modal, setModal] = useState<Modal | null>(null)
   const [toast, setToast] = useState('')
   const [menu, setMenu] = useState('')
-  const [appointments, setAppointments] = useState(seedAppointments)
-  const [doctors, setDoctors] = useState(seedDoctors)
+  const [liveDoctors, setLiveDoctors] = useState<DoctorRow[]>([])
+  const [doctorsLoading, setDoctorsLoading] = useState(false)
+  const [doctorsError, setDoctorsError] = useState('')
   const [hospitals, setHospitals] = useState<Hospital[]>([])
   const [hospitalsLoading, setHospitalsLoading] = useState(false)
   const [hospitalsError, setHospitalsError] = useState('')
@@ -299,21 +300,31 @@ export default function App() {
   const [callLogsError, setCallLogsError] = useState('')
   const [selectedCallId, setSelectedCallId] = useState<CallLog['id'] | null>(null)
   const [autoPlay, setAutoPlay] = useState(false)
-  const [settings, setSettings] = useState({ agent: 'Aria', voice: 'Aria · Warm & professional', language: 'English', online: true, booking: true, transfer: true, transcripts: true, greeting: 'Good morning, City Care Hospital. How can I help you today?' })
+  const [aiSettings, setAiSettings] = useState<AISettingsRow | null>(null)
+  const [aiSettingsLoading, setAiSettingsLoading] = useState(false)
+  const [aiSettingsError, setAiSettingsError] = useState('')
   const [plan, setPlan] = useState('Professional')
   const [draft, setDraft] = useState<OnboardData | null>(null)
   const [authLoading, setAuthLoading] = useState(true)
   const [authUser, setAuthUser] = useState<{ id: string; email: string } | null>(null)
   const [userRole, setUserRole] = useState<'super_admin' | 'hospital_admin' | 'unauthorized' | null>(null)
   const [assignedHospital, setAssignedHospital] = useState<Hospital | null>(null)
+  const [previewHospital, setPreviewHospital] = useState<Hospital | null>(null)
   const [authError, setAuthError] = useState('')
   const resolvedUserRef = useRef<string | null>(null)
   const isSuperAdmin = userRole === 'super_admin'
   const isHospitalAdmin = userRole === 'hospital_admin'
   const admin = isSuperAdmin ? route.admin : false
   const page = admin || route.admin === admin ? route.page : 'Overview'
-  const activeHospitalName = isHospitalAdmin && assignedHospital ? assignedHospital.name : 'City Care Hospital'
-  const activeAiNumber = isHospitalAdmin && assignedHospital ? assignedHospital.ai_number : null
+  const activeHospital = isHospitalAdmin ? assignedHospital : previewHospital
+  const activeHospitalName = activeHospital ? activeHospital.name : 'City Care Hospital'
+  const activeAiNumber = activeHospital ? activeHospital.ai_number : null
+  const scopedAiNumber = !admin ? activeAiNumber : null
+  const currentAiNumber = activeAiNumber ?? ''
+  const hospitalScopeKey = currentAiNumber || 'platform'
+  const resolvedAiSettings: AISettingsRow = aiSettings && aiSettings.ai_number === currentAiNumber
+    ? aiSettings
+    : defaultAISettingsFor(activeHospitalName, currentAiNumber)
   const resolveRole = useCallback(async (email: string) => {
     const normalized = email.trim().toLowerCase()
     setAuthError('')
@@ -387,9 +398,12 @@ export default function App() {
         setAuthUser(null)
         setUserRole(null)
         setAssignedHospital(null)
+        setPreviewHospital(null)
         setAuthError('')
         setHospitals([])
         setCallLogs([])
+        setLiveDoctors([])
+        setAiSettings(null)
         setSelectedCallId(null)
         setModal(null)
         setMenu('')
@@ -472,7 +486,7 @@ export default function App() {
     }
   }, [isSuperAdmin, fetchHospitals])
   const fetchCallLogs = useCallback(async (silent = false) => {
-    if (!isSuperAdmin && !activeAiNumber) return
+    if (!isSuperAdmin && !scopedAiNumber) return
     if (!silent) {
       setCallLogsLoading(true)
       setCallLogsError('')
@@ -481,8 +495,8 @@ export default function App() {
       .from('call_logs')
       .select('id, created_at, ai_number, patient_name, patient_phone, doctor_name, appointment_time, status, duration_seconds, transcript, audio_url')
       .order('created_at', { ascending: false })
-    if (activeAiNumber) {
-      request = request.eq('ai_number', activeAiNumber)
+    if (scopedAiNumber) {
+      request = request.eq('ai_number', scopedAiNumber)
     }
     const { data, error } = await request
     if (error) {
@@ -495,12 +509,12 @@ export default function App() {
     setCallLogsError('')
     setCallLogs((data ?? []) as CallLog[])
     if (!silent) setCallLogsLoading(false)
-  }, [isSuperAdmin, activeAiNumber])
+  }, [isSuperAdmin, scopedAiNumber])
   useEffect(() => {
-    if (!isSuperAdmin && !activeAiNumber) return
+    if (!isSuperAdmin && !scopedAiNumber) return
     void fetchCallLogs()
     const upsertCallLog = (row: CallLog) => {
-      if (activeAiNumber && row.ai_number !== activeAiNumber) return
+      if (scopedAiNumber && row.ai_number !== scopedAiNumber) return
       setCallLogs(current => {
         const exists = current.some(item => item.id === row.id)
         const next = exists
@@ -510,7 +524,7 @@ export default function App() {
       })
     }
     const channel = supabase
-      .channel(`call-logs-realtime-${activeAiNumber ?? 'all'}`)
+      .channel(`call-logs-realtime-${scopedAiNumber ?? 'all'}`)
       .on(
         'postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'call_logs' },
@@ -533,7 +547,159 @@ export default function App() {
       clearInterval(interval)
       void supabase.removeChannel(channel)
     }
-  }, [isSuperAdmin, activeAiNumber, fetchCallLogs])
+  }, [isSuperAdmin, scopedAiNumber, fetchCallLogs])
+  const fetchDoctors = useCallback(async (silent = false) => {
+    if (!currentAiNumber) {
+      setLiveDoctors([])
+      setDoctorsError('')
+      setDoctorsLoading(false)
+      return
+    }
+    if (!silent) {
+      setDoctorsLoading(true)
+      setDoctorsError('')
+    }
+    const { data, error } = await supabase
+      .from('doctors')
+      .select('id, ai_number, name, specialty, timings, days, available')
+      .eq('ai_number', currentAiNumber)
+    if (error) {
+      if (!silent) {
+        setDoctorsError(error.message)
+        setDoctorsLoading(false)
+      }
+      return
+    }
+    setDoctorsError('')
+    setLiveDoctors((data ?? []) as DoctorRow[])
+    if (!silent) setDoctorsLoading(false)
+  }, [currentAiNumber])
+  useEffect(() => {
+    void fetchDoctors()
+  }, [fetchDoctors])
+  const fetchAISettings = useCallback(async () => {
+    if (!currentAiNumber) {
+      setAiSettings(null)
+      setAiSettingsError('')
+      setAiSettingsLoading(false)
+      return
+    }
+    setAiSettingsLoading(true)
+    setAiSettingsError('')
+    const { data, error } = await supabase
+      .from('ai_settings')
+      .select('ai_number, greeting_message, language, voice_type, after_hours_fallback')
+      .eq('ai_number', currentAiNumber)
+      .maybeSingle()
+    if (error) {
+      setAiSettingsError(error.message)
+      setAiSettings(null)
+      setAiSettingsLoading(false)
+      return
+    }
+    setAiSettings((data as AISettingsRow | null) ?? defaultAISettingsFor(activeHospitalName, currentAiNumber))
+    setAiSettingsLoading(false)
+  }, [currentAiNumber, activeHospitalName])
+  useEffect(() => {
+    void fetchAISettings()
+  }, [fetchAISettings])
+  const addDoctor = async (input: { name: string; specialty: string; timings: string; days: string; available: boolean }): Promise<boolean> => {
+    if (!currentAiNumber) {
+      notify('Select a hospital workspace before adding a doctor.')
+      return false
+    }
+    const { data, error } = await supabase
+      .from('doctors')
+      .insert({
+        ai_number: currentAiNumber,
+        name: input.name.trim(),
+        specialty: input.specialty.trim(),
+        timings: input.timings.trim() || null,
+        days: input.days.trim() || null,
+        available: input.available,
+      })
+      .select('id, ai_number, name, specialty, timings, days, available')
+      .single()
+    if (error) {
+      notify(`Failed to add doctor: ${error.message}`)
+      return false
+    }
+    if (data) setLiveDoctors(items => [...items, data as DoctorRow])
+    else await fetchDoctors(true)
+    notify('Doctor added')
+    return true
+  }
+  const updateDoctor = async (updated: DoctorRow): Promise<boolean> => {
+    const previous = liveDoctors.find(item => item.id === updated.id)
+    setLiveDoctors(items => items.map(item => item.id === updated.id ? updated : item))
+    const { error } = await supabase
+      .from('doctors')
+      .update({
+        name: updated.name,
+        specialty: updated.specialty,
+        timings: updated.timings,
+        days: updated.days,
+        available: updated.available,
+      })
+      .eq('id', updated.id)
+    if (error) {
+      if (previous) setLiveDoctors(items => items.map(item => item.id === updated.id ? previous : item))
+      notify(`Failed to update doctor: ${error.message}`)
+      return false
+    }
+    notify('Doctor updated')
+    return true
+  }
+  const toggleDoctorAvailable = async (doctor: DoctorRow, available: boolean) => {
+    const previous = doctor.available
+    setLiveDoctors(items => items.map(item => item.id === doctor.id ? { ...item, available } : item))
+    const { error } = await supabase
+      .from('doctors')
+      .update({ available })
+      .eq('id', doctor.id)
+    if (error) {
+      setLiveDoctors(items => items.map(item => item.id === doctor.id ? { ...item, available: previous } : item))
+      notify(`Failed to update availability: ${error.message}`)
+      return
+    }
+    notify(`${doctor.name} marked ${available ? 'available' : 'unavailable'}`)
+  }
+  const deleteDoctor = async (doctor: DoctorRow): Promise<boolean> => {
+    const { error } = await supabase
+      .from('doctors')
+      .delete()
+      .eq('id', doctor.id)
+    if (error) {
+      notify(`Failed to remove doctor: ${error.message}`)
+      return false
+    }
+    setLiveDoctors(items => items.filter(item => item.id !== doctor.id))
+    notify('Doctor removed')
+    return true
+  }
+  const saveAISettings = async (next: AISettingsRow): Promise<boolean> => {
+    if (!currentAiNumber) {
+      notify('Select a hospital workspace to save AI settings.')
+      return false
+    }
+    const payload: AISettingsRow = {
+      ai_number: currentAiNumber,
+      greeting_message: next.greeting_message.trim(),
+      language: next.language,
+      voice_type: next.voice_type,
+      after_hours_fallback: next.after_hours_fallback.trim(),
+    }
+    const { error } = await supabase
+      .from('ai_settings')
+      .upsert(payload, { onConflict: 'ai_number' })
+    if (error) {
+      notify(`Failed to save AI settings: ${error.message}`)
+      return false
+    }
+    setAiSettings(payload)
+    notify('AI settings saved')
+    return true
+  }
   const toggleHospitalStatus = async (item: Hospital, nextStatus: 'Active' | 'Paused') => {
     const previous = item.status
     setHospitals(items => items.map(entry => entry.id === item.id ? { ...entry, status: nextStatus } : entry))
@@ -614,6 +780,7 @@ export default function App() {
       notify(`Failed to update ${updated.name}: ${error.message}`)
       return false
     }
+    if (previewHospital?.id === updated.id) setPreviewHospital(updated)
     notify('Hospital updated')
     return true
   }
@@ -627,6 +794,7 @@ export default function App() {
       return false
     }
     setHospitals(items => items.filter(entry => entry.id !== item.id))
+    if (previewHospital?.id === item.id) setPreviewHospital(null)
     notify('Hospital removed')
     return true
   }
@@ -638,23 +806,48 @@ export default function App() {
     if (window.location.hash !== hash) window.location.hash = hash
     setRoute({ page: next, admin: allowedAdmin }); setQuery(''); setMenu(''); setNavOpen(false); window.scrollTo(0, 0)
   }
-  const doctorFor = (id: number) => doctors.find(doctor => doctor.id === id) ?? doctors[0]
-  const appointmentForm = (item?: Appointment) => setModal({
-    title: item ? 'Edit Appointment' : 'New Appointment',
-    content: <form className="grid gap-4 sm:grid-cols-2" onSubmit={event => {
-      event.preventDefault()
-      const form = new FormData(event.currentTarget)
-      const get = (key: string) => String(form.get(key) ?? '').trim()
-      const updated: Appointment = { id: item?.id ?? Date.now(), name: get('name'), phone: get('phone'), profile: get('profile'), doctor: Number(get('doctor')), date: get('date'), time: get('time'), via: get('via'), status: get('status') }
-      if (!updated.name || !updated.phone) return
-      setAppointments(all => item ? all.map(entry => entry.id === item.id ? updated : entry) : [updated, ...all]); close(); notify(item ? 'Appointment updated' : 'Appointment created')
-    }}>
-      {([['name', 'Patient name', 'text', item?.name], ['phone', 'Phone number', 'tel', item?.phone], ['profile', 'Patient details', 'text', item?.profile], ['date', 'Date', 'date', item?.date ?? day()], ['time', 'Time', 'time', item?.time ?? '10:30']] as const).map(([key, label, type, value]) => <Field key={key} label={label}><input className={`${field} w-full`} name={key} type={type} required={key !== 'profile'} defaultValue={value} /></Field>)}
-      <Field label="Doctor"><select className={`${field} w-full`} name="doctor" defaultValue={item?.doctor}>{doctors.map(doctor => <option key={doctor.id} value={doctor.id}>{doctor.name}</option>)}</select></Field>
-      <Field label="Booked via"><select className={`${field} w-full`} name="via" defaultValue={item?.via ?? 'Front Desk'}>{['AI Call', 'Front Desk', 'Web Booking'].map(value => <option key={value}>{value}</option>)}</select></Field>
-      <Field label="Status"><select className={`${field} w-full`} name="status" defaultValue={item?.status ?? 'Confirmed'}>{['Confirmed', 'Pending', 'Cancelled'].map(value => <option key={value}>{value}</option>)}</select></Field>
-      <div className="flex justify-end gap-2 sm:col-span-2"><Button onClick={close}>Cancel</Button><Button primary type="submit">{item ? 'Save Changes' : 'Create Appointment'}</Button></div>
-    </form>,
+  const openHospitalWorkspace = (hospital: Hospital) => {
+    setPreviewHospital(hospital)
+    setSelectedCallId(null)
+    setQuery('')
+    setMenu('')
+    close()
+    go('Overview', false)
+    notify(`Viewing workspace: ${hospital.name}`)
+  }
+  const backToSuperAdmin = () => {
+    setPreviewHospital(null)
+    setSelectedCallId(null)
+    go('Overview', true)
+  }
+  const createAppointment = async (input: { patient_name: string; patient_phone: string; doctor_name: string; appointment_time: string; transcript: string }): Promise<boolean> => {
+    if (!currentAiNumber) {
+      notify('Select a hospital workspace before booking an appointment.')
+      return false
+    }
+    const { error } = await supabase
+      .from('call_logs')
+      .insert({
+        ai_number: currentAiNumber,
+        patient_name: input.patient_name.trim(),
+        patient_phone: input.patient_phone.trim(),
+        doctor_name: input.doctor_name.trim(),
+        appointment_time: input.appointment_time,
+        status: 'Confirmed',
+        duration_seconds: 0,
+        transcript: input.transcript.trim() || 'Manually booked via front desk.',
+      })
+    if (error) {
+      notify(`Failed to create appointment: ${error.message}`)
+      return false
+    }
+    await fetchCallLogs(true)
+    notify('Appointment created')
+    return true
+  }
+  const appointmentForm = () => setModal({
+    title: 'New Appointment',
+    content: <NewAppointmentForm doctors={liveDoctors} currentAiNumber={currentAiNumber} onCreate={createAppointment} close={close} />,
   })
   const showCallDetails = (item: CallLog) => {
     const slot = formatCallTime(item.appointment_time, item.created_at)
@@ -675,6 +868,7 @@ export default function App() {
   const signOut = () => {
     setMenu('')
     close()
+    setPreviewHospital(null)
     void supabase.auth.signOut().then(({ error }) => {
       if (error) notify(`Failed to sign out: ${error.message}`)
     })
@@ -699,9 +893,24 @@ export default function App() {
           return <a key={label} href={`#${admin ? 'admin/' : ''}${encodeURIComponent(label)}`} onClick={e => { e.preventDefault(); go(label) }} aria-current={active ? 'page' : undefined} className={`flex min-h-10 items-center gap-3.5 rounded-lg px-3.5 py-2.5 font-medium ${active ? 'bg-mint font-semibold text-deep' : 'text-slate-700 hover:bg-canvas'}`}><Icon name={icon} size={17} /><span className="max-w-[142px]">{label}</span></a>
         })}
       </nav>
-      <div className="mt-auto space-y-1 pt-5">
-        {admin ? <><button className="flex min-h-11 items-center gap-3 rounded-lg px-3.5 text-left text-slate-700 hover:bg-canvas" onClick={() => go('Overview', false)}><Icon name="left" /> Hospital Workspace</button><div className="flex items-center gap-2.5 rounded-xl border border-line bg-canvas p-2.5"><span className={`${center} size-9 rounded-full bg-brand font-semibold text-white`}>AC</span><div className="min-w-0 flex-1"><p className="truncate font-semibold">Admin Console</p><p className="truncate text-xs text-muted">{authUser.email}</p></div><IconButton icon="exit" label="Logout" onClick={signOut} /></div></> : <div className="space-y-1 border-t border-line pt-3">
-          {clinicNav.slice(5).filter(([label]) => label !== 'Super Admin' || isSuperAdmin).map(([label, icon]) => <a key={label} href={label === 'Super Admin' ? '#admin/Overview' : '#Billing%20%26%20Usage'} onClick={e => { e.preventDefault(); label === 'Super Admin' ? go('Overview', true) : go(label) }} aria-current={page === label ? 'page' : undefined} className={`flex min-h-10 items-center gap-3.5 rounded-lg px-3.5 font-medium ${page === label ? 'bg-mint text-deep' : 'text-slate-700 hover:bg-canvas'}`}><Icon name={icon} />{label}</a>)}
+      <div className="mt-auto space-y-2 pt-5">
+        {admin ? <><div className="rounded-xl border border-line bg-canvas p-2.5">
+          <p className="mb-1.5 px-1 text-[11px] font-bold tracking-wider text-muted uppercase">Switch Hospital</p>
+          <Select
+            label="Switch to hospital workspace"
+            value=""
+            options={[
+              ['', hospitalsLoading ? 'Loading hospitals...' : hospitals.length ? 'Open hospital...' : 'No hospitals yet'],
+              ...hospitals.map(item => [String(item.id), item.name] as [string, string]),
+            ]}
+            onChange={selectedId => {
+              const target = hospitals.find(item => String(item.id) === selectedId)
+              if (target) openHospitalWorkspace(target)
+            }}
+          />
+        </div><div className="flex items-center gap-2.5 rounded-xl border border-line bg-canvas p-2.5"><span className={`${center} size-9 rounded-full bg-brand font-semibold text-white`}>AC</span><div className="min-w-0 flex-1"><p className="truncate font-semibold">Admin Console</p><p className="truncate text-xs text-muted">{authUser.email}</p></div><IconButton icon="exit" label="Logout" onClick={signOut} /></div></> : <div className="space-y-1 border-t border-line pt-3">
+          {isSuperAdmin && <button type="button" onClick={backToSuperAdmin} className="mb-2 flex min-h-10 w-full items-center gap-2 rounded-lg border border-teal-200 bg-mint px-3.5 text-sm font-semibold text-deep transition-colors hover:border-brand hover:bg-brand hover:text-white"><Icon name="left" size={15} />Back to Super Admin</button>}
+          {clinicNav.slice(5).filter(([label]) => label !== 'Super Admin').map(([label, icon]) => <a key={label} href={`#${encodeURIComponent(label)}`} onClick={e => { e.preventDefault(); go(label) }} aria-current={page === label ? 'page' : undefined} className={`flex min-h-10 items-center gap-3.5 rounded-lg px-3.5 font-medium ${page === label ? 'bg-mint text-deep' : 'text-slate-700 hover:bg-canvas'}`}><Icon name={icon} />{label}</a>)}
           <button onClick={signOut} className="flex min-h-10 w-full items-center gap-3.5 rounded-lg px-3.5 text-slate-700 hover:bg-canvas"><Icon name="exit" />Logout</button>
         </div>}
       </div>
@@ -712,21 +921,22 @@ export default function App() {
       <div className={`relative min-w-0 flex-1 ${admin ? 'ml-auto max-w-[320px]' : 'max-w-[448px]'}`}><Search className="w-full rounded-lg bg-canvas" value={query} onChange={setQuery} placeholder={searchPlaceholder} />
         {showSearchResults && <div className={`${panel} absolute inset-x-0 top-12 max-h-72 overflow-auto p-2`} aria-label="Search results">{searchResults.length ? searchResults.slice(0, 8).map(item => <button key={item.id} onClick={item.select} className="block min-h-11 w-full rounded-md p-2 text-left hover:bg-canvas"><Stack title={item.label} sub={item.sub} /></button>) : <p className="p-2 text-muted">No matching records.</p>}</div>}</div>
       <div className="flex shrink-0 items-center gap-2.5 sm:gap-4">
-        {!admin && <button onClick={() => go('AI Settings')} className="hidden sm:block"><Badge dot tone={settings.online ? 'green' : 'gray'}>{settings.online ? 'AI Agent: Online • Live' : 'AI Agent: Offline'}</Badge></button>}
+        {!admin && <button onClick={() => go('AI Settings')} className="hidden sm:block"><Badge dot tone={!activeHospital || activeHospital.status === 'Active' ? 'green' : 'gray'}>{!activeHospital || activeHospital.status === 'Active' ? 'AI Agent: Online • Live' : 'AI Agent: Paused'}</Badge></button>}
         <div className="relative"><IconButton icon="bell" label="Notifications" boxed onClick={() => setMenu(menu === 'alerts' ? '' : 'alerts')}><span className="absolute top-2 right-2 size-2.5 rounded-full border-2 border-white bg-red-500" /></IconButton>
           {menu === 'alerts' && <div className={`${panel} absolute top-12 right-0 w-64 p-4`}><p className="mb-2 font-semibold">Notifications</p><p className="text-muted">You’re viewing the demo workspace. There are no new alerts.</p></div>}</div>
-        {admin ? <><IconButton icon="help" label="Help" boxed onClick={() => setModal({ title: 'Super Admin Help', content: <p className="text-muted">Use the directory to manage hospitals or start onboarding.</p> })} /><div className="hidden items-center gap-2 rounded-lg border border-line px-3 py-2.5 text-slate-700 xl:flex"><Icon name="calendar" size={15} />{formatDate(day(), true)}</div></> : <div className="relative border-l border-line pl-2.5 sm:pl-4"><button className="flex min-h-11 items-center gap-2.5 font-semibold" aria-expanded={menu === 'account'} onClick={() => setMenu(menu === 'account' ? '' : 'account')}><span className={`${center} size-9 rounded-full bg-[#c7f8ee] text-deep`}>{initials(activeHospitalName)}</span><span className="hidden xl:inline">{activeHospitalName}{isHospitalAdmin ? '' : ' - Admin'}</span><Icon name="down" size={14} className="text-muted" /></button>
-          {menu === 'account' && <div className={`${panel} absolute top-12 right-0 w-56 p-2`}><p className="truncate border-b border-line px-2 pt-1 pb-2 text-xs text-muted">{authUser.email}</p>{isSuperAdmin && <button className="mt-1 block w-full rounded-lg p-2 text-left hover:bg-canvas" onClick={() => go('Overview', true)}>Switch to Super Admin</button>}<button className="mt-1 block w-full rounded-lg p-2 text-left hover:bg-canvas" onClick={signOut}>Log out</button></div>}</div>}
+        {admin ? <><IconButton icon="help" label="Help" boxed onClick={() => setModal({ title: 'Super Admin Help', content: <p className="text-muted">Use the directory to manage hospitals or start onboarding.</p> })} /><div className="hidden items-center gap-2 rounded-lg border border-line px-3 py-2.5 text-slate-700 xl:flex"><Icon name="calendar" size={15} />{formatDate(day(), true)}</div></> : <div className="relative border-l border-line pl-2.5 sm:pl-4"><button className="flex min-h-11 items-center gap-2.5 font-semibold" aria-expanded={menu === 'account'} onClick={() => setMenu(menu === 'account' ? '' : 'account')}><span className={`${center} size-9 rounded-full bg-[#c7f8ee] text-deep`}>{initials(activeHospitalName)}</span><span className="hidden xl:inline">{activeHospitalName}</span>{isSuperAdmin && previewHospital && <Badge tone="teal">Preview</Badge>}<Icon name="down" size={14} className="text-muted" /></button>
+          {menu === 'account' && <div className={`${panel} absolute top-12 right-0 w-56 p-2`}><p className="truncate border-b border-line px-2 pt-1 pb-2 text-xs text-muted">{authUser.email}</p>{isSuperAdmin && <button className="mt-1 block w-full rounded-lg p-2 text-left hover:bg-canvas" onClick={backToSuperAdmin}>← Back to Super Admin</button>}<button className="mt-1 block w-full rounded-lg p-2 text-left hover:bg-canvas" onClick={signOut}>Log out</button></div>}</div>}
       </div>
     </header>
     <main className="p-4 sm:p-8">
       {!admin && page === 'Overview' && <Overview hospitalName={activeHospitalName} callLogs={callLogs} loading={callLogsLoading} error={callLogsError} onRetry={() => void fetchCallLogs()} query={query} onNew={() => appointmentForm()} exportLogs={items => exportCallLogs(items, 'medivoice-appointments.csv')} onViewDetails={showCallDetails} notify={notify} />}
       {!admin && page === 'Appointments' && <Appointments callLogs={callLogs} loading={callLogsLoading} error={callLogsError} onRetry={() => void fetchCallLogs()} query={query} onNew={() => appointmentForm()} exportLogs={items => exportCallLogs(items, 'medivoice-appointments.csv')} onView={showCallDetails} />}
       {(!admin && page === 'Call Logs & Recordings' || admin && page === 'Call Analytics') && <Calls callLogs={callLogs} loading={callLogsLoading} error={callLogsError} onRetry={() => void fetchCallLogs()} query={query} selectedId={selectedCallId} selectCall={item => { setSelectedCallId(item.id); setAutoPlay(false) }} autoPlay={autoPlay} notify={notify} exportLogs={exportCallLogs} />}
-      {!admin && page === 'Doctors & Timings' && <Doctors doctors={doctors} query={query} saveDoctor={doctor => setDoctors(items => items.map(item => item.id === doctor.id ? doctor : item))} addDoctor={doctor => setDoctors(items => [...items, doctor])} setModal={setModal} close={close} notify={notify} />}
-      {(!admin && page === 'AI Settings' || admin && ['AI Voice Configuration', 'Settings'].includes(page)) && <AISettings key={page} value={settings} onSave={next => { setSettings(next); notify('AI settings saved for this session') }} notify={notify} />}
+      {!admin && page === 'Doctors & Timings' && <Doctors key={hospitalScopeKey} doctors={liveDoctors} loading={doctorsLoading} error={doctorsError} onRetry={() => void fetchDoctors()} currentAiNumber={currentAiNumber} hospitalLabel={activeHospital ? `${activeHospital.name} (${activeHospital.ai_number})` : undefined} query={query} onAdd={addDoctor} onUpdate={updateDoctor} onToggleAvailable={toggleDoctorAvailable} onDelete={deleteDoctor} setModal={setModal} close={close} />}
+      {(!admin && page === 'AI Settings' || admin && ['AI Voice Configuration', 'Settings'].includes(page)) && <AISettings key={`${page}-${hospitalScopeKey}`} value={resolvedAiSettings} loading={aiSettingsLoading} error={aiSettingsError} onRetry={() => void fetchAISettings()} currentAiNumber={currentAiNumber} hospitalLabel={activeHospital ? `${activeHospital.name} (${activeHospital.ai_number})` : undefined} onSave={saveAISettings} notify={notify} />}
       {(!admin && page === 'Billing & Usage' || admin && page === 'Billing & Subscriptions') && <Billing plan={plan} setPlan={next => { setPlan(next); close(); notify('Demo subscription updated') }} setModal={setModal} notify={notify} />}
-      {admin && ['Overview', 'Hospitals Directory'].includes(page) && <Hospitals key={page} hospitals={hospitals} loading={hospitalsLoading} error={hospitalsError} onRetry={() => void fetchHospitals()} query={query} onOnboard={() => go('Onboard New Hospital')} onToggleStatus={toggleHospitalStatus} onUpdate={updateHospital} onDelete={deleteHospital} close={close} setModal={setModal} />}
+      {admin && page === 'Overview' && <SuperAdminOverview hospitals={hospitals} callLogs={callLogs} loading={hospitalsLoading || callLogsLoading} error={hospitalsError || callLogsError} onRetry={() => { void fetchHospitals(); void fetchCallLogs() }} onOnboard={() => go('Onboard New Hospital')} onViewAll={() => go('Hospitals Directory')} onOpenWorkspace={openHospitalWorkspace} setModal={setModal} />}
+      {admin && page === 'Hospitals Directory' && <Hospitals key={page} hospitals={hospitals} callLogs={callLogs} loading={hospitalsLoading} error={hospitalsError} onRetry={() => void fetchHospitals()} query={query} onOnboard={() => go('Onboard New Hospital')} onOpenWorkspace={openHospitalWorkspace} onToggleStatus={toggleHospitalStatus} onUpdate={updateHospital} onDelete={deleteHospital} close={close} setModal={setModal} />}
       {admin && page === 'Onboard New Hospital' && <Onboard draft={draft} onDraft={value => { setDraft(value); notify('Draft saved for this session') }} cancel={() => go('Hospitals Directory')} onCreate={createHospital} notify={notify} />}
     </main>
     {modal && <Dialog modal={modal} close={close} />}
@@ -927,69 +1137,209 @@ function Player({ call, autoplay, notify }: { call: CallLog; autoplay: boolean; 
   </section>
 }
 
-function Doctors({ doctors, query, saveDoctor, addDoctor, setModal, close, notify }: { doctors: Doctor[]; query: string; saveDoctor: (item: Doctor) => void; addDoctor: (item: Doctor) => void; setModal: (modal: Modal) => void; close: () => void; notify: (text: string) => void }) {
+function NewAppointmentForm({ doctors, currentAiNumber, onCreate, close }: { doctors: DoctorRow[]; currentAiNumber: string; onCreate: (input: { patient_name: string; patient_phone: string; doctor_name: string; appointment_time: string; transcript: string }) => Promise<boolean>; close: () => void }) {
+  const [submitting, setSubmitting] = useState(false)
+  const [customDoctor, setCustomDoctor] = useState(doctors[0]?.name ?? '')
+  return <form className="grid gap-4 sm:grid-cols-2" onSubmit={async event => {
+    event.preventDefault()
+    const form = new FormData(event.currentTarget)
+    const get = (key: string) => String(form.get(key) ?? '').trim()
+    const patient_name = get('name')
+    const patient_phone = get('phone')
+    const doctor_name = doctors.length ? get('doctor') : customDoctor.trim()
+    const dateVal = get('date') || day()
+    const timeVal = get('time') || '10:30'
+    if (!patient_name || !patient_phone || !doctor_name) return
+    setSubmitting(true)
+    try {
+      const ok = await onCreate({
+        patient_name,
+        patient_phone,
+        doctor_name,
+        appointment_time: `${dateVal}T${timeVal}:00`,
+        transcript: get('notes'),
+      })
+      if (ok) close()
+    } finally {
+      setSubmitting(false)
+    }
+  }}>
+    {!currentAiNumber && <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 sm:col-span-2">Select a hospital workspace before booking an appointment.</p>}
+    <Field label="Patient name"><input className={`${field} w-full`} name="name" type="text" required placeholder="Full name" /></Field>
+    <Field label="Phone number"><input className={`${field} w-full`} name="phone" type="tel" required placeholder="+91 98450 12345" /></Field>
+    <Field label="Doctor">
+      {doctors.length ? (
+        <select className={`${field} w-full`} name="doctor" defaultValue={doctors[0]?.name}>
+          {doctors.map(doctor => <option key={doctor.id} value={doctor.name}>{doctor.name} ({doctor.specialty})</option>)}
+        </select>
+      ) : (
+        <input className={`${field} w-full`} name="doctor" required placeholder="Dr. Full Name" value={customDoctor} onChange={e => setCustomDoctor(e.target.value)} />
+      )}
+    </Field>
+    <Field label="Date"><input className={`${field} w-full`} name="date" type="date" required defaultValue={day()} /></Field>
+    <Field label="Time"><input className={`${field} w-full`} name="time" type="time" required defaultValue="10:30" /></Field>
+    <div className="sm:col-span-2"><Field label="Notes (optional)"><textarea className={`${field} min-h-20 w-full py-2`} name="notes" placeholder="Reason for visit or front-desk notes" /></Field></div>
+    <div className="flex justify-end gap-2 sm:col-span-2"><Button onClick={close} disabled={submitting}>Cancel</Button><Button primary type="submit" disabled={submitting || !currentAiNumber}>{submitting ? 'Creating...' : 'Create Appointment'}</Button></div>
+  </form>
+}
+function DoctorFormModal({ initial, onSave, close, submitLabel }: { initial?: DoctorRow; onSave: (input: { name: string; specialty: string; timings: string; days: string; available: boolean }) => Promise<boolean>; close: () => void; submitLabel: string }) {
+  const [submitting, setSubmitting] = useState(false)
+  const [available, setAvailable] = useState(initial?.available ?? true)
+  return <form className="space-y-4" onSubmit={async e => {
+    e.preventDefault()
+    const data = new FormData(e.currentTarget)
+    const name = String(data.get('name') ?? '').trim()
+    const specialty = String(data.get('specialty') ?? '').trim()
+    const timings = String(data.get('timings') ?? '').trim()
+    const days = String(data.get('days') ?? '').trim()
+    if (!name || !specialty) return
+    setSubmitting(true)
+    try {
+      const ok = await onSave({ name, specialty, timings, days, available })
+      if (ok) close()
+    } finally {
+      setSubmitting(false)
+    }
+  }}>
+    <Field label="Doctor name"><input name="name" className={`${field} w-full`} placeholder="Dr. Full Name" defaultValue={initial?.name ?? ''} required /></Field>
+    <Field label="Specialty"><input name="specialty" className={`${field} w-full`} list="specialty-suggestions" placeholder="Cardiology" defaultValue={initial?.specialty ?? specialties[0]} required /><datalist id="specialty-suggestions">{specialties.map(s => <option key={s} value={s} />)}</datalist></Field>
+    <Field label="Timings"><input name="timings" className={`${field} w-full`} placeholder="09:00 AM – 05:00 PM" defaultValue={initial?.timings ?? '09:00 AM – 05:00 PM'} /></Field>
+    <Field label="Days"><input name="days" className={`${field} w-full`} placeholder="Mon, Tue, Wed, Thu, Fri" defaultValue={formatDoctorDays(initial?.days ?? 'Mon – Sat')} /></Field>
+    <div className="flex items-center justify-between rounded-lg border border-line bg-canvas px-4 py-2"><span className="font-medium text-ink">Available for booking</span><Switch label="Doctor availability" checked={available} onChange={setAvailable} /></div>
+    <div className="flex justify-end gap-2"><Button onClick={close} disabled={submitting}>Cancel</Button><Button primary type="submit" disabled={submitting}>{submitting ? 'Saving...' : submitLabel}</Button></div>
+  </form>
+}
+function DeleteDoctorConfirm({ doctor, onDelete, close }: { doctor: DoctorRow; onDelete: (doctor: DoctorRow) => Promise<boolean>; close: () => void }) {
+  const [submitting, setSubmitting] = useState(false)
+  return <>
+    <p className="mb-5 text-muted">{doctor.name} will be permanently removed from the doctors table.</p>
+    <div className="flex justify-end gap-2">
+      <Button onClick={close} disabled={submitting}>Cancel</Button>
+      <Button primary disabled={submitting} onClick={async () => {
+        setSubmitting(true)
+        try {
+          const ok = await onDelete(doctor)
+          if (ok) close()
+        } finally {
+          setSubmitting(false)
+        }
+      }}>{submitting ? 'Removing...' : 'Remove Doctor'}</Button>
+    </div>
+  </>
+}
+function Doctors({ doctors, loading, error, onRetry, currentAiNumber, hospitalLabel, query, onAdd, onUpdate, onToggleAvailable, onDelete, setModal, close }: { doctors: DoctorRow[]; loading: boolean; error: string; onRetry: () => void; currentAiNumber: string; hospitalLabel?: string; query: string; onAdd: (input: { name: string; specialty: string; timings: string; days: string; available: boolean }) => Promise<boolean>; onUpdate: (doctor: DoctorRow) => Promise<boolean>; onToggleAvailable: (doctor: DoctorRow, available: boolean) => Promise<void>; onDelete: (doctor: DoctorRow) => Promise<boolean>; setModal: (modal: Modal) => void; close: () => void }) {
   const [search, setSearch] = useState('')
   const [department, setDepartment] = useState('All')
-  const [selected, setSelected] = useState(doctors[0].id)
-  const [changes, setChanges] = useState<Record<number, Schedule>>({})
-  const [editing, setEditing] = useState(false)
-  const file = useRef<HTMLInputElement>(null)
-  const filtered = doctors.filter(doctor => (department === 'All' || doctor.dept === department) && matches(search, [doctor.name, doctor.role, doctor.dept]) && matches(query, [doctor.name, doctor.role, doctor.dept, ...doctor.schedule.days.map(slot => slot.first)]))
+  const [selected, setSelected] = useState<DoctorRow['id'] | null>(doctors[0]?.id ?? null)
+  const specialtyList = Array.from(new Set([...doctors.map(item => item.specialty).filter(Boolean)]))
+  const filtered = doctors.filter(doctor =>
+    (department === 'All' || doctor.specialty === department) &&
+    matches(search, [doctor.name, doctor.specialty, doctor.timings, formatDoctorDays(doctor.days)]) &&
+    matches(query, [doctor.name, doctor.specialty, doctor.timings, formatDoctorDays(doctor.days)])
+  )
   const active = filtered.find(item => item.id === selected) ?? filtered[0]
-  const timing = active ? changes[active.id] ?? active.schedule : undefined
-  const update = (next: Schedule) => { if (active) setChanges(items => ({ ...items, [active.id]: next })) }
-  const reset = () => { if (active) setChanges(items => { const next = { ...items }; delete next[active.id]; return next }); setEditing(false) }
-  const slots = (value: Schedule) => {
-    const length = (range: string) => {
-      const times = [...range.matchAll(/(\d{1,2}):(\d{2})\s*(AM|PM)/gi)]
-      const minutes = (time: RegExpMatchArray) => (Number(time[1]) % 12 + (time[3].toUpperCase() === 'PM' ? 12 : 0)) * 60 + Number(time[2])
-      return times.length === 2 ? Math.max(0, minutes(times[1]) - minutes(times[0])) : 0
-    }
-    return value.days.reduce((total, slot) => total + (slot.enabled ? Math.min(Number(value.max), Math.floor((length(slot.first) + length(slot.second)) / (parseInt(value.duration) || 20))) : 0), 0)
-  }
-  const add = () => setModal({ title: 'Add Doctor', content: <form className="space-y-4" onSubmit={e => {
-    e.preventDefault(); const data = new FormData(e.currentTarget); const doctor = makeDoctor(Date.now(), String(data.get('name')).trim(), String(data.get('role')).trim(), String(data.get('department')), 0, String(data.get('status')))
-    if (!doctor.name || !doctor.role) return
-    addDoctor(doctor); setDepartment('All'); setSearch(''); setSelected(doctor.id); close(); notify('Doctor added')
-  }}><Field label="Doctor name"><input name="name" className={`${field} w-full`} placeholder="Dr. Full Name" required /></Field><Field label="Specialty or role"><input name="role" className={`${field} w-full`} required /></Field><Field label="Department"><select name="department" className={`${field} w-full`}>{[...new Set(doctors.map(item => item.dept))].map(dept => <option key={dept}>{dept}</option>)}</select></Field><Field label="Status"><select name="status" className={`${field} w-full`}>{['On Duty', 'On Leave', 'Off Duty'].map(status => <option key={status}>{status}</option>)}</select></Field><div className="flex justify-end"><Button primary type="submit">Add Doctor</Button></div></form> })
-  const importTiming = async (selectedFile: File) => {
-    if (!active || !timing) return
-    const lines = (await selectedFile.text()).trim().split(/\r?\n/).map(line => line.split(',').map(cell => cell.trim().replace(/^"|"$/g, '')))
-    const imported = timing.days.map((slot, i) => {
-      const line = lines.find(row => row[0].toLowerCase() === week[i].toLowerCase())
-      return line ? { enabled: /^(true|yes|1)$/i.test(line[1] ?? ''), first: line[2] || slot.first, second: line[3] || '' } : slot
-    })
-    if (!lines.some(row => week.some(name => name.toLowerCase() === row[0].toLowerCase()))) { notify('No matching weekdays found. Use the CSV template.'); return }
-    update({ ...timing, days: imported }); notify('Timings imported. Review and save the changes.')
-  }
+  const openAdd = () => setModal({
+    title: 'Add Doctor',
+    content: <DoctorFormModal submitLabel="Add Doctor" onSave={onAdd} close={close} />,
+  })
+  const openEdit = (doctor: DoctorRow) => setModal({
+    title: 'Edit Doctor',
+    content: <DoctorFormModal initial={doctor} submitLabel="Save Changes" onSave={input => onUpdate({ ...doctor, name: input.name, specialty: input.specialty, timings: input.timings || null, days: input.days || null, available: input.available })} close={close} />,
+  })
+  const openDelete = (doctor: DoctorRow) => setModal({
+    title: 'Remove Doctor?',
+    content: <DeleteDoctorConfirm doctor={doctor} onDelete={onDelete} close={close} />,
+  })
+  const availableCount = doctors.filter(item => item.available).length
+  const unavailableCount = doctors.length - availableCount
   return <>
-    <Heading title="Doctors & Timings" subtitle="Set consultation hours that the AI receptionist uses when booking patients">
-      <Button icon="file" disabled={!active} onClick={() => setModal({ title: 'Import Timings', content: <div><p className="mb-4 text-muted">Upload a CSV for {active?.name}. Use the template for weekday, enabled status, and consultation hours.</p><div className="flex flex-wrap gap-2"><Button icon="download" onClick={() => download('doctor-timings-template.csv', csv([['Weekday', 'Enabled', 'Morning', 'Afternoon'], ...week.map((value, i) => [value, String(timing?.days[i].enabled), timing?.days[i].first ?? '', timing?.days[i].second ?? ''])]), 'text/csv')}>Download Template</Button><Button primary icon="export" onClick={() => { close(); file.current?.click() }}>Choose CSV</Button></div></div> })}>Import Timings</Button>
-      <input ref={file} type="file" accept=".csv,text/csv" hidden onChange={e => { if (e.target.files?.[0]) void importTiming(e.target.files[0]).catch(() => notify('Could not read the CSV')); e.target.value = '' }} />
-      <Button primary icon="plus" onClick={add}>Add Doctor</Button>
+    <Heading title="Doctors & Timings" subtitle={hospitalLabel ? `Consultation hours for ${hospitalLabel}` : 'Set consultation hours that the AI receptionist uses when booking patients'}>
+      <Button primary icon="plus" disabled={!currentAiNumber} onClick={openAdd}>Add Doctor</Button>
     </Heading>
-    <Metrics items={[[ 'Total Doctors', doctors.length, 'user', `${new Set(doctors.map(item => item.dept)).size} departments`, 'shield'], ['On Duty Today', doctors.filter(item => item.status === 'On Duty').length, 'user', 'Available for consultations', 'check', true], ['On Leave', doctors.filter(item => item.status === 'On Leave').length, 'calendar', doctors.filter(item => item.status === 'On Leave').map(item => item.name).join(', '), 'calendar'], ['Slots Available This Week', doctors.reduce((total, item) => total + (item.status === 'On Duty' ? item.slots * item.schedule.days.filter(slot => slot.enabled).length : 0), 0), 'clock', 'Open for AI booking', 'bolt']]} />
+    <Metrics items={[
+      ['Total Doctors', doctors.length, 'user', `${specialtyList.length} specialties`, 'shield'],
+      ['Available Today', availableCount, 'user', 'Open for AI booking', 'check', true],
+      ['Unavailable', unavailableCount, 'calendar', unavailableCount ? 'Paused from booking' : 'All doctors active', 'calendar'],
+      ['Assigned AI Line', currentAiNumber ? 'Connected' : 'Unset', 'clock', currentAiNumber || 'Select a hospital workspace', 'bolt'],
+    ]} />
+    {error && <div role="alert" className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-red-700"><span>Could not load doctors from Supabase: {error}</span><Button onClick={onRetry}>Retry</Button></div>}
+    {!currentAiNumber && <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">Select a hospital workspace from the Super Admin portal to manage its live doctors.</div>}
     <div className="grid gap-6 xl:grid-cols-[minmax(0,0.655fr)_minmax(0,1fr)]">
-      <section className={`${panel} overflow-hidden`}><div className="space-y-3 border-b border-line px-6 py-5"><div className="flex justify-between"><h2 className="text-base font-semibold">Doctors</h2><span className="text-xs text-muted">{filtered.length} total</span></div>
-        <Search placeholder="Search doctor or specialty..." value={search} onChange={setSearch} />
-        <div className="flex flex-wrap gap-2">{['All', ...specialties, ...(!specialties.includes(department) && department !== 'All' ? [department] : [])].map(dept => <button key={dept} type="button" aria-pressed={department === dept} onClick={() => { setDepartment(dept); setEditing(false) }} className={`min-h-7 rounded-full border px-3 text-xs font-medium ${department === dept ? 'border-brand bg-brand text-white' : 'border-line text-slate-700 hover:bg-canvas'}`}>{dept}</button>)}</div></div>
-        <div className="max-h-[370px] overflow-auto">{filtered.map(doctor => <button type="button" key={doctor.id} aria-pressed={active?.id === doctor.id} onClick={() => { setSelected(doctor.id); setEditing(false) }} className={`flex min-h-[73px] w-full items-center gap-3 border-b border-l-4 border-b-line py-3 pr-6 pl-5 text-left last:border-b-0 ${doctor.id === active?.id ? 'border-l-brand bg-[#f4fbfa]' : 'border-l-transparent hover:bg-canvas'}`}><span className={`${center} size-10 rounded-full font-semibold ${active?.id === doctor.id ? 'bg-[#c7f8ee] text-deep' : 'bg-soft text-slate-700'}`}>{initials(doctor.name)}</span><span className="min-w-0 flex-1"><span className="block font-semibold">{doctor.name}</span><span className="block text-xs text-muted">{doctor.dept} · {doctor.status === 'On Leave' ? `Returns ${formatDate(day(5)).split(' ').slice(0, 2).join(' ')}` : `${doctor.slots} slots today`}</span></span><Badge dot>{doctor.status}</Badge></button>)}
-        {!filtered.length && <p className="p-6 text-muted">No doctors match your search.</p>}</div>
-      </section>
-      {active && timing && <section className={`${panel} overflow-hidden`}><div className="flex flex-wrap items-start justify-between gap-3 border-b border-line px-6 py-5"><div><h2 className="text-base font-semibold">Weekly Timings · {active.name}</h2><p className="mt-1 text-xs text-muted">{active.role} · {active.dept}</p></div><Button icon="edit" onClick={() => setEditing(!editing)}>{editing ? 'Done Editing' : 'Edit Timings'}</Button></div>
-        <div className="grid gap-3 border-b border-line bg-canvas px-6 py-5 sm:grid-cols-3">
-          <Field label="Slot Duration"><Select label="Slot Duration" options={['10 min', '15 min', '20 min', '30 min', '45 min', '60 min']} value={timing.duration} onChange={value => update({ ...timing, duration: value })} /></Field>
-          <Field label="Max Patients per Day"><input className={`${field} w-full`} type="number" min="1" max="200" value={timing.max} onChange={e => update({ ...timing, max: e.target.value })} /></Field>
-          <Field label="Lunch Break"><input className={`${field} w-full`} value={timing.lunch} onChange={e => update({ ...timing, lunch: e.target.value })} /></Field>
+      <section className={`${panel} overflow-hidden`}>
+        <div className="space-y-3 border-b border-line px-6 py-5">
+          <div className="flex justify-between"><h2 className="text-base font-semibold">Doctors</h2><span className="text-xs text-muted">{filtered.length} total</span></div>
+          <Search placeholder="Search doctor or specialty..." value={search} onChange={setSearch} />
+          <div className="flex flex-wrap gap-2">
+            {['All', ...specialtyList].map(dept => <button key={dept} type="button" aria-pressed={department === dept} onClick={() => setDepartment(dept)} className={`min-h-7 rounded-full border px-3 text-xs font-medium ${department === dept ? 'border-brand bg-brand text-white' : 'border-line text-slate-700 hover:bg-canvas'}`}>{dept}</button>)}
+          </div>
         </div>
-        {timing.days.map((slot, i) => {
-          const changeSlot = (next: Partial<typeof slot>) => update({ ...timing, days: timing.days.map((item, index) => index === i ? { ...item, ...next } : item) })
-          return <div key={week[i]} className="flex min-h-[59px] flex-wrap items-center gap-x-3 gap-y-1 border-b border-line px-6 py-1.5"><span className="w-[100px] font-semibold">{week[i]}</span><div className="flex min-w-28 flex-1 flex-wrap items-center gap-2">
-            {slot.enabled ? editing ? <>{(['first', 'second'] as const).map((key, index) => <input key={key} aria-label={`${week[i]} ${index ? 'afternoon' : 'morning'} hours`} className={`${field} w-full max-w-44`} placeholder={index ? 'Afternoon hours' : 'Morning hours'} value={slot[key]} onChange={e => changeSlot({ [key]: e.target.value })} />)}</> : [slot.first, slot.second].filter(Boolean).map((time, index) => <span key={index} className={`${center} rounded-lg border border-teal-200 bg-mint px-2 py-1 text-xs font-semibold whitespace-nowrap text-deep`}><Icon name="clock" size={12} />{time}</span>) : <Badge>Closed</Badge>}
-          </div><Switch label={`${week[i]} availability`} checked={slot.enabled} onChange={enabled => changeSlot({ enabled })} /></div>
-        })}
-        <div className="flex flex-wrap items-center justify-between gap-3 bg-canvas px-6 py-4"><p className="text-muted">Approx. <b className="text-ink">{slots(timing)} slots</b> per week for AI booking</p><div className="flex gap-3"><Button onClick={() => { reset(); notify('Unsaved timing changes discarded') }}>Discard</Button><Button primary onClick={() => { if (!Number(timing.max) || Number(timing.max) < 1 || Number(timing.max) > 200) { notify('Enter a maximum between 1 and 200'); return } saveDoctor({ ...active, schedule: timing }); reset(); notify('Weekly timings saved') }}>Save Timings</Button></div></div>
-      </section>}
+        <div className="max-h-[420px] overflow-auto">
+          {loading ? (
+            <p className="p-6 text-center text-muted">Loading doctors...</p>
+          ) : filtered.length ? (
+            filtered.map(doctor => (
+              <div key={doctor.id} onClick={() => setSelected(doctor.id)} className={`flex min-h-[73px] w-full cursor-pointer items-center gap-3 border-b border-l-4 border-b-line py-3 pr-4 pl-5 text-left last:border-b-0 ${doctor.id === active?.id ? 'border-l-brand bg-[#f4fbfa]' : 'border-l-transparent hover:bg-canvas'}`}>
+                <span className={`${center} size-10 rounded-full font-semibold ${active?.id === doctor.id ? 'bg-[#c7f8ee] text-deep' : 'bg-soft text-slate-700'}`}>{initials(doctor.name || 'DR')}</span>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-semibold">{doctor.name}</p>
+                  <p className="truncate text-xs text-muted">{doctor.specialty} · {doctor.timings || 'Hours not set'}</p>
+                </div>
+                <Badge dot tone={doctor.available ? 'green' : 'gray'}>{doctor.available ? 'Available' : 'Unavailable'}</Badge>
+              </div>
+            ))
+          ) : (
+            <p className="p-6 text-muted">No doctors found for this hospital. Click &ldquo;Add Doctor&rdquo; to create one.</p>
+          )}
+        </div>
+      </section>
+      {active ? (
+        <section className={`${panel} overflow-hidden`}>
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line px-6 py-5">
+            <div>
+              <h2 className="text-base font-semibold">{active.name}</h2>
+              <p className="mt-1 text-xs text-muted">{active.specialty} · {active.ai_number}</p>
+            </div>
+            <div className="flex items-center gap-2">
+              <Button icon="edit" onClick={() => openEdit(active)}>Edit</Button>
+              <IconButton icon="trash" boxed label={`Remove ${active.name}`} onClick={() => openDelete(active)} />
+            </div>
+          </div>
+          <div className="space-y-5 p-6">
+            <div className="flex items-center justify-between rounded-xl border border-line bg-canvas px-4 py-3">
+              <div>
+                <p className="font-semibold text-ink">AI Booking Availability</p>
+                <p className="text-xs text-muted">{active.available ? 'The AI receptionist can book appointments for this doctor.' : 'Temporarily paused from new AI bookings.'}</p>
+              </div>
+              <Switch label={`Toggle availability for ${active.name}`} checked={active.available} onChange={next => { void onToggleAvailable(active, next) }} />
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="rounded-xl border border-line bg-canvas p-4">
+                <p className="text-xs font-medium text-muted">Consultation Timings</p>
+                <p className="mt-2 inline-flex items-center gap-2 font-semibold text-deep"><Icon name="clock" size={14} />{active.timings || 'Not configured'}</p>
+              </div>
+              <div className="rounded-xl border border-line bg-canvas p-4">
+                <p className="text-xs font-medium text-muted">Specialty</p>
+                <p className="mt-2 font-semibold text-ink">{active.specialty || '—'}</p>
+              </div>
+            </div>
+            <div>
+              <p className="mb-2.5 text-xs font-bold tracking-wide text-muted uppercase">Available Days</p>
+              <div className="flex flex-wrap gap-2">
+                {doctorDayList(active.days).length ? doctorDayList(active.days).map(dayLabel => (
+                  <span key={dayLabel} className={`${center} rounded-lg border border-teal-200 bg-mint px-3 py-1.5 text-xs font-semibold text-deep`}>{dayLabel}</span>
+                )) : <span className="text-sm text-muted">No days specified</span>}
+              </div>
+            </div>
+          </div>
+        </section>
+      ) : (
+        <section className={`${panel} grid min-h-[260px] place-items-center p-6 text-center text-muted`}>
+          <div>
+            <p className="font-semibold text-ink">{loading ? 'Loading doctor schedule...' : 'No doctor selected'}</p>
+            <p className="mt-1 text-sm">{currentAiNumber ? 'Add or select a doctor to manage timings and availability.' : 'Switch into a hospital workspace to view its doctors.'}</p>
+          </div>
+        </section>
+      )}
     </div>
   </>
 }
@@ -1037,7 +1387,139 @@ function DeleteHospitalConfirm({ item, onDelete, close }: { item: Hospital; onDe
     </div>
   </>
 }
-function Hospitals({ hospitals, loading, error, onRetry, query, onOnboard, onToggleStatus, onUpdate, onDelete, close, setModal }: { hospitals: Hospital[]; loading: boolean; error: string; onRetry: () => void; query: string; onOnboard: () => void; onToggleStatus: (item: Hospital, nextStatus: 'Active' | 'Paused') => Promise<void>; onUpdate: (item: Hospital) => Promise<boolean>; onDelete: (item: Hospital) => Promise<boolean>; close: () => void; setModal: (modal: Modal) => void }) {
+function SuperAdminOverview({ hospitals, callLogs, loading, error, onRetry, onOnboard, onViewAll, onOpenWorkspace, setModal }: { hospitals: Hospital[]; callLogs: CallLog[]; loading: boolean; error: string; onRetry: () => void; onOnboard: () => void; onViewAll: () => void; onOpenWorkspace: (hospital: Hospital) => void; setModal: (modal: Modal) => void }) {
+  const active = hospitals.filter(item => item.status === 'Active').length
+  const pending = hospitals.filter(item => item.status === 'Pending').length
+  const paused = hospitals.filter(item => item.status === 'Paused').length
+  const totalCalls = callLogs.length
+  const confirmed = callLogs.filter(c => c.status === 'Confirmed').length
+  const conversion = totalCalls ? Math.round((confirmed / totalCalls) * 100) : 0
+  const days = Array.from({ length: 7 }, (_, i) => {
+    const key = day(i - 6)
+    const label = new Date(`${key}T12:00:00`).toLocaleDateString('en-GB', { weekday: 'short' })
+    const dayCalls = callLogs.filter(item => item.created_at?.slice(0, 10) === key)
+    return {
+      key,
+      label,
+      total: dayCalls.length,
+      confirmed: dayCalls.filter(c => c.status === 'Confirmed').length,
+    }
+  })
+  const maxBar = Math.max(1, ...days.map(d => d.total))
+  const statusRows = [
+    ['Active', active, 'bg-emerald-500'],
+    ['Pending', pending, 'bg-amber-500'],
+    ['Paused', paused, 'bg-slate-400'],
+  ] as const
+  return <>
+    <Heading title="Platform Overview" subtitle="Live metrics, call trends, and recent activity across all hospitals">
+      <Button onClick={onViewAll}>View Directory</Button>
+      <Button icon="plus" primary onClick={onOnboard}>Onboard New Hospital</Button>
+    </Heading>
+    <Metrics items={[
+      ['Total Active Hospitals', active, 'building', `${hospitals.length} registered`, 'trend', true],
+      ['Total AI Calls Handled', totalCalls.toLocaleString('en-IN'), 'phone', `Avg ${avgCallDuration(callLogs)}`, 'trend', true],
+      ['Total Appointments Booked', confirmed.toLocaleString('en-IN'), 'calendar', `${conversion}% conversion`, 'trend', true],
+      ['Monthly Recurring Revenue', `₹${(active * 7000).toLocaleString('en-IN')}`, 'rupee', 'Target: ₹100k', 'chart'],
+    ]} />
+    {error && <div role="alert" className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-red-700"><span>Could not load live platform data: {error}</span><Button onClick={onRetry}>Retry</Button></div>}
+    <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]">
+      <section className={`${panel} overflow-hidden`}>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-6 py-5">
+          <div>
+            <h2 className="text-base font-semibold">Platform Call &amp; Appointment Trends</h2>
+            <p className="mt-0.5 text-xs text-muted">Last 7 days of live AI calls and confirmed bookings</p>
+          </div>
+          <div className="flex items-center gap-3 text-xs text-muted">
+            <span className="inline-flex items-center gap-1.5"><span className="size-2.5 rounded-sm bg-teal-200" />AI Calls</span>
+            <span className="inline-flex items-center gap-1.5"><span className="size-2.5 rounded-sm bg-brand" />Confirmed</span>
+            <Badge dot tone="teal">Live</Badge>
+          </div>
+        </div>
+        <div className="p-6">
+          <div className="grid h-48 grid-cols-7 items-end gap-3 border-b border-line pb-3" role="img" aria-label="7-day bar chart comparing total AI calls and confirmed appointments">
+            {days.map(entry => (
+              <div key={entry.key} className="flex h-full flex-col items-center justify-end gap-1.5">
+                <span className="text-[11px] font-semibold text-muted">{entry.total > 0 ? entry.total : ''}</span>
+                <div className="flex h-[calc(100%-1.5rem)] w-full max-w-12 items-end justify-center gap-1">
+                  <div title={`${entry.total} AI calls`} className="w-1/2 rounded-t-md bg-teal-200 transition-all" style={{ height: `${entry.total ? Math.max(8, Math.round((entry.total / maxBar) * 100)) : 4}%` }} />
+                  <div title={`${entry.confirmed} confirmed`} className="w-1/2 rounded-t-md bg-brand transition-all" style={{ height: `${entry.confirmed ? Math.max(8, Math.round((entry.confirmed / maxBar) * 100)) : 4}%` }} />
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="mt-2 grid grid-cols-7 gap-3 text-center text-xs font-medium text-muted">
+            {days.map(entry => <span key={entry.key}>{entry.label}</span>)}
+          </div>
+          <div className="mt-6 grid gap-3 sm:grid-cols-3">
+            {[
+              ['Conversion Rate', `${conversion}%`, `${confirmed} of ${totalCalls} calls`],
+              ['Avg Call Duration', avgCallDuration(callLogs), 'Across all hospitals'],
+              ['Pending Activation', String(pending), `${active} active · ${paused} paused`],
+            ].map(([label, value, sub]) => (
+              <div key={label} className="rounded-lg border border-line bg-canvas px-4 py-3">
+                <p className="text-xs text-muted">{label}</p>
+                <p className="mt-1 text-lg font-bold text-ink">{value}</p>
+                <p className="mt-0.5 text-xs text-muted">{sub}</p>
+              </div>
+            ))}
+          </div>
+          <div className="mt-6 space-y-2.5 border-t border-line pt-5">
+            <p className="text-xs font-bold tracking-wide text-muted uppercase">Hospital Status Breakdown</p>
+            {statusRows.map(([label, count, color]) => (
+              <div key={label} className="flex items-center gap-3 text-sm">
+                <span className="w-16 font-medium text-slate-700">{label}</span>
+                <div className="h-2 flex-1 overflow-hidden rounded-full bg-soft">
+                  <div className={`h-full rounded-full ${color}`} style={{ width: `${hospitals.length ? Math.round((count / hospitals.length) * 100) : 0}%` }} />
+                </div>
+                <span className="w-8 text-right font-semibold text-ink">{count}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+      <section className={`${panel} overflow-hidden`}>
+        <div className="flex items-center justify-between gap-2 border-b border-line px-6 py-5">
+          <div>
+            <h2 className="text-base font-semibold">Recent Hospital Activity</h2>
+            <p className="mt-0.5 text-xs text-muted">Latest hospitals registered on MediVoice AI</p>
+          </div>
+          <span className="text-xs font-medium text-muted">{hospitals.length} total</span>
+        </div>
+        <div className="divide-y divide-line">
+          {loading && !hospitals.length ? (
+            <p className="p-6 text-center text-sm text-muted">Loading recent activity...</p>
+          ) : hospitals.length ? (
+            hospitals.slice(0, 5).map(item => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setModal({ title: item.name, content: <div className="space-y-4"><Stack title={item.category} sub={item.ai_number} /><Stack title={`Plan: ${item.plan || '—'}`} sub={item.admin_email ? `Admin login: ${item.admin_email}` : `${(item.calls ?? 0).toLocaleString()} calls this month`} /><Badge dot>{item.status}</Badge><div className="flex justify-end"><Button primary icon="right" onClick={() => onOpenWorkspace(item)}>Open Workspace</Button></div></div> })}
+                className="flex w-full items-center justify-between gap-3 px-6 py-3.5 text-left transition-colors hover:bg-canvas"
+              >
+                <div className="min-w-0">
+                  <p className="truncate font-semibold text-ink">{item.name}</p>
+                  <p className="truncate text-xs text-muted">{item.category} · {item.ai_number}</p>
+                </div>
+                <Badge dot>{item.status}</Badge>
+              </button>
+            ))
+          ) : (
+            <p className="p-6 text-center text-sm text-muted">No hospitals registered yet.</p>
+          )}
+        </div>
+        <div className="space-y-3 border-t border-line bg-canvas p-5">
+          <p className="text-xs font-bold tracking-wide text-muted uppercase">Quick Actions</p>
+          <Button icon="plus" primary onClick={onOnboard} className="w-full">Onboard New Hospital</Button>
+          <button type="button" onClick={onViewAll} className="flex min-h-10 w-full items-center justify-center gap-1.5 rounded-lg border border-line bg-white px-4 text-sm font-semibold text-deep transition-colors hover:bg-mint">
+            View All Hospitals →
+          </button>
+        </div>
+      </section>
+    </div>
+  </>
+}
+function Hospitals({ hospitals, callLogs, loading, error, onRetry, query, onOnboard, onOpenWorkspace, onToggleStatus, onUpdate, onDelete, close, setModal }: { hospitals: Hospital[]; callLogs: CallLog[]; loading: boolean; error: string; onRetry: () => void; query: string; onOnboard: () => void; onOpenWorkspace: (hospital: Hospital) => void; onToggleStatus: (item: Hospital, nextStatus: 'Active' | 'Paused') => Promise<void>; onUpdate: (item: Hospital) => Promise<boolean>; onDelete: (item: Hospital) => Promise<boolean>; close: () => void; setModal: (modal: Modal) => void }) {
   const [tab, setTab] = useState('All')
   const [status, setStatus] = useState('All Status')
   const [category, setCategory] = useState('All Categories')
@@ -1047,19 +1529,23 @@ function Hospitals({ hospitals, loading, error, onRetry, query, onOnboard, onTog
   const filtered = matching.filter(item => (status === 'All Status' || item.status === status) && (tab === 'All' || item.status === tab))
   const current = Math.min(page, Math.max(1, Math.ceil(filtered.length / 6)))
   const active = hospitals.filter(item => item.status === 'Active').length
+  const totalCalls = callLogs.length
+  const confirmed = callLogs.filter(c => c.status === 'Confirmed').length
+  const conversion = totalCalls ? Math.round((confirmed / totalCalls) * 100) : 0
   const edit = (item: Hospital) => setModal({ title: 'Edit Hospital', content: <EditHospitalForm item={item} onUpdate={onUpdate} close={close} /> })
   return <>
     <Heading title="Hospitals Management" subtitle="Monitor, manage, and onboard healthcare clients across the platform"><Button icon="plus" primary onClick={onOnboard}>Onboard New Hospital</Button></Heading>
-    <Metrics items={[[ 'Total Active Hospitals', active, 'building', `${hospitals.length} registered`, 'trend', true], ['Total AI Calls Handled', hospitals.reduce((sum, item) => sum + (item.calls ?? 0), 0).toLocaleString('en-IN'), 'phone', '+18% vs last month', 'trend', true], ['Total Appointments Booked', '1,942', 'calendar', '+22% conversion', 'trend', true], ['Monthly Recurring Revenue', `₹${(active * 7000).toLocaleString('en-IN')}`, 'rupee', 'Target: ₹100k', 'chart']]} />
+    <Metrics items={[[ 'Total Active Hospitals', active, 'building', `${hospitals.length} registered`, 'trend', true], ['Total AI Calls Handled', totalCalls.toLocaleString('en-IN'), 'phone', `Avg ${avgCallDuration(callLogs)}`, 'trend', true], ['Total Appointments Booked', confirmed.toLocaleString('en-IN'), 'calendar', `${conversion}% conversion`, 'trend', true], ['Monthly Recurring Revenue', `₹${(active * 7000).toLocaleString('en-IN')}`, 'rupee', 'Target: ₹100k', 'chart']]} />
     {error && <div role="alert" className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-red-700"><span>Could not load hospitals from Supabase: {error}</span><Button onClick={onRetry}>Retry</Button></div>}
     <section className={`${panel} overflow-hidden`}>
       <div className="flex flex-wrap items-center gap-3 px-6 py-5"><h2 className="mr-auto text-base font-semibold whitespace-nowrap">Registered Hospitals</h2><Tabs items={['All', 'Active', 'Pending'].map(entry => [entry, `${entry === 'All' ? 'All Hospitals' : entry} (${entry === 'All' ? matching.length : matching.filter(item => item.status === entry).length})`])} value={tab} onChange={value => { setTab(value); setStatus('All Status'); setPage(1) }} />
         <Search value={search} onChange={value => { setSearch(value); setPage(1) }} placeholder="Search hospital..." className="w-48" /><Select label="Hospital category" options={['All Categories', ...categories]} value={category} onChange={value => { setCategory(value); setPage(1) }} /><Select label="Hospital status" options={['All Status', 'Active', 'Paused', 'Pending']} value={status} onChange={value => { setStatus(value); setTab('All'); setPage(1) }} />
       </div>
-      <Table headers={['Hospital Name', 'Assigned AI Number', 'Calls This Month', 'Status', 'Actions']} min="min-w-[755px]">
-        {loading ? <tr><td colSpan={5} className="text-center text-muted">Loading hospitals...</td></tr> : filtered.slice((current - 1) * 6, current * 6).map(item => <tr key={item.id}><td><Stack title={item.name} sub={item.plan ? `${item.category} · ${item.plan}` : item.category} /></td><td>{item.ai_number}</td><td><div className="flex items-center gap-4"><b className="w-11">{(item.calls ?? 0).toLocaleString('en-IN')}</b><div className="h-1.5 w-32 rounded-full bg-soft"><div className="h-1.5 rounded-full bg-brand" style={{ width: `${Math.min(100, (item.calls ?? 0) / 14)}%` }} /></div></div></td><td><Badge dot>{item.status}</Badge></td><td><div className="flex justify-end">
+      <Table headers={['Hospital Name', 'Assigned AI Number', 'Calls This Month', 'Status', 'Actions']} min="min-w-[890px]">
+        {loading ? <tr><td colSpan={5} className="text-center text-muted">Loading hospitals...</td></tr> : filtered.slice((current - 1) * 6, current * 6).map(item => <tr key={item.id}><td><Stack title={item.name} sub={item.plan ? `${item.category} · ${item.plan}` : item.category} /></td><td>{item.ai_number}</td><td><div className="flex items-center gap-4"><b className="w-11">{(item.calls ?? 0).toLocaleString('en-IN')}</b><div className="h-1.5 w-32 rounded-full bg-soft"><div className="h-1.5 rounded-full bg-brand" style={{ width: `${Math.min(100, (item.calls ?? 0) / 14)}%` }} /></div></div></td><td><Badge dot>{item.status}</Badge></td><td><div className="flex items-center justify-end gap-0.5">
+          <button type="button" onClick={() => onOpenWorkspace(item)} className={`${center} mr-1 min-h-8 gap-1 rounded-lg border border-teal-200 bg-mint px-2.5 text-xs font-semibold whitespace-nowrap text-deep transition-colors hover:border-brand hover:bg-brand hover:text-white`}>Open Workspace</button>
           <Switch checked={item.status === 'Active'} label={`Activate ${item.name}`} onChange={enabled => { void onToggleStatus(item, enabled ? 'Active' : 'Paused') }} />
-          <IconButton icon="eye" label={`View ${item.name}`} onClick={() => setModal({ title: item.name, content: <div className="space-y-4"><Stack title={item.category} sub={item.ai_number} /><Stack title={`Plan: ${item.plan || '—'}`} sub={item.admin_email ? `Admin login: ${item.admin_email}` : `${(item.calls ?? 0).toLocaleString()} calls this month`} /><Badge dot>{item.status}</Badge></div> })} />
+          <IconButton icon="eye" label={`View ${item.name}`} onClick={() => setModal({ title: item.name, content: <div className="space-y-4"><Stack title={item.category} sub={item.ai_number} /><Stack title={`Plan: ${item.plan || '—'}`} sub={item.admin_email ? `Admin login: ${item.admin_email}` : `${(item.calls ?? 0).toLocaleString()} calls this month`} /><Badge dot>{item.status}</Badge><div className="flex justify-end"><Button primary icon="right" onClick={() => onOpenWorkspace(item)}>Open Workspace</Button></div></div> })} />
           <IconButton icon="edit" label={`Edit ${item.name}`} onClick={() => edit(item)} />
           <IconButton icon="trash" label={`Remove ${item.name}`} onClick={() => setModal({ title: 'Remove Hospital?', content: <DeleteHospitalConfirm item={item} onDelete={onDelete} close={close} /> })} />
         </div></td></tr>)}
@@ -1071,6 +1557,23 @@ function Hospitals({ hospitals, loading, error, onRetry, query, onOnboard, onTog
 }
 
 type OnboardData = typeof defaultHospital
+const formatDoctorDays = (days: DoctorRow['days']): string => {
+  if (!days) return 'Mon – Sat'
+  if (Array.isArray(days)) return days.filter(Boolean).join(', ') || 'Mon – Sat'
+  return days
+}
+const doctorDayList = (days: DoctorRow['days']): string[] => {
+  if (!days) return []
+  if (Array.isArray(days)) return days.map(d => d.trim()).filter(Boolean)
+  return days.split(/[,|]+/).map(d => d.trim()).filter(Boolean)
+}
+const defaultAISettingsFor = (hospitalName: string, aiNumber: string): AISettingsRow => ({
+  ai_number: aiNumber,
+  greeting_message: `Good morning, ${hospitalName}. How can I help you today?`,
+  language: 'English',
+  voice_type: 'Aria · Warm & professional',
+  after_hours_fallback: 'Please leave your name, phone number, and preferred time. Our front desk will call you back when the clinic reopens.',
+})
 const defaultHospital = {
   name: 'City Care Hospital', category: 'Multi-Specialty', registration: 'MH-HOSP-2026-0148', phone: '+91 20 4567 1200',
   city: 'Pune', state: 'Maharashtra', address: '14 Residency Road, Shivajinagar, Pune 411005',
@@ -1125,26 +1628,56 @@ function Onboard({ draft, onDraft, cancel, onCreate, notify }: { draft: OnboardD
   </form>
 }
 
-type Settings = { agent: string; voice: string; language: string; online: boolean; booking: boolean; transfer: boolean; transcripts: boolean; greeting: string }
-function AISettings({ value, onSave, notify }: { value: Settings; onSave: (value: Settings) => void; notify: (text: string) => void }) {
+function AISettings({ value, loading, error, onRetry, currentAiNumber, hospitalLabel, onSave, notify }: { value: AISettingsRow; loading: boolean; error: string; onRetry: () => void; currentAiNumber: string; hospitalLabel?: string; onSave: (value: AISettingsRow) => Promise<boolean>; notify: (text: string) => void }) {
   const [draft, setDraft] = useState(value)
-  const set = <K extends keyof Settings,>(key: K, next: Settings[K]) => setDraft(old => ({ ...old, [key]: next }))
-  const save = () => { if (!draft.agent.trim() || !draft.greeting.trim()) { notify('Enter an agent name and greeting'); return } onSave(draft) }
+  const [saving, setSaving] = useState(false)
+  useEffect(() => { setDraft(value) }, [value])
+  const set = <K extends keyof AISettingsRow,>(key: K, next: AISettingsRow[K]) => setDraft(old => ({ ...old, [key]: next }))
+  const voicePresets = ['Aria · Warm & professional', 'Mira · Calm & clear', 'Dev · Friendly & direct']
+  const voiceOptions = Array.from(new Set([...voicePresets, ...(draft.voice_type ? [draft.voice_type] : [])]))
+  const languageOptions = Array.from(new Set([...languages, ...(draft.language ? [draft.language] : [])]))
+  const save = async () => {
+    if (!draft.greeting_message.trim()) { notify('Enter a greeting message'); return }
+    setSaving(true)
+    try { await onSave(draft) } finally { setSaving(false) }
+  }
   const preview = () => {
     if (!('speechSynthesis' in window)) { notify('Voice preview is not available in this browser'); return }
     window.speechSynthesis.cancel()
-    const speech = new SpeechSynthesisUtterance(draft.greeting)
+    const speech = new SpeechSynthesisUtterance(draft.greeting_message)
     speech.lang = ({ English: 'en-IN', Hindi: 'hi-IN', Tamil: 'ta-IN', Telugu: 'te-IN', Kannada: 'kn-IN', Marathi: 'mr-IN' })[draft.language] ?? 'en-IN'
-    speech.rate = draft.voice.startsWith('Mira') ? 0.87 : draft.voice.startsWith('Dev') ? 1.08 : 0.96
+    speech.rate = draft.voice_type.startsWith('Mira') ? 0.87 : draft.voice_type.startsWith('Dev') ? 1.08 : 0.96
     window.speechSynthesis.speak(speech)
   }
   useEffect(() => () => { window.speechSynthesis?.cancel() }, [])
   return <>
-    <Heading title="AI Settings" subtitle="Configure the voice and behavior of your AI receptionist"><Button onClick={() => { setDraft(value); notify('Unsaved settings discarded') }}>Discard</Button><Button primary icon="check" onClick={save}>Save Settings</Button></Heading>
-    <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
-      <section className={panel}><div className="border-b border-line px-6 py-5"><h2 className="text-base font-semibold">AI Receptionist</h2><p className="mt-1 text-muted">Manage how your assistant greets callers.</p></div><div className="grid gap-4 p-6 sm:grid-cols-2"><Field label="AI Agent Name"><input className={`${field} w-full`} value={draft.agent} onChange={e => set('agent', e.target.value)} /></Field><Field label="Primary Language"><Select label="Primary Language" options={languages} value={draft.language} onChange={next => set('language', next)} /></Field><Field label="Voice"><Select label="Voice" options={['Aria · Warm & professional', 'Mira · Calm & clear', 'Dev · Friendly & direct']} value={draft.voice} onChange={next => set('voice', next)} /></Field><div className="flex items-end"><Button icon="play" onClick={preview}>Preview Voice</Button></div><div className="sm:col-span-2"><Field label="Welcome Greeting"><textarea className={`${field} min-h-24 w-full py-3`} value={draft.greeting} onChange={e => set('greeting', e.target.value)} /></Field></div></div></section>
-      <section className={panel}><div className="border-b border-line px-6 py-5"><h2 className="text-base font-semibold">Call Handling</h2><p className="mt-1 text-muted">These settings apply to the demo workspace only.</p></div>{([['online', 'AI Agent Online', 'Show the receptionist as available.'], ['booking', 'Appointment Booking', 'Allow the assistant to offer available slots.'], ['transfer', 'Front Desk Transfer', 'Show transfer as an available call outcome.'], ['transcripts', 'Call Transcripts', 'Enable transcript capture in the demo configuration.']] as const).map(([key, label, desc]) => <div key={key} className="flex items-center justify-between gap-3 border-b border-line px-6 py-3 last:border-b-0"><div><h3 className="font-semibold">{label}</h3><p className="text-muted">{desc}</p></div><Switch label={label} checked={draft[key]} onChange={next => set(key, next)} /></div>)}</section>
-    </div>
+    <Heading title="AI Settings" subtitle={hospitalLabel ? `Configure voice and behavior for ${hospitalLabel}` : 'Configure the voice and behavior of your AI receptionist'}>
+      <Button disabled={saving} onClick={() => { setDraft(value); notify('Unsaved settings discarded') }}>Discard</Button>
+      <Button primary icon="check" disabled={saving || loading || !currentAiNumber} onClick={() => { void save() }}>{saving ? 'Saving...' : 'Save Settings'}</Button>
+    </Heading>
+    {error && <div role="alert" className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-red-700"><span>Could not load AI settings from Supabase: {error}</span><Button onClick={onRetry}>Retry</Button></div>}
+    {!currentAiNumber && <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">Select a hospital workspace from the Super Admin portal to load and save its AI settings.</div>}
+    {loading ? (
+      <section className={`${panel} p-8 text-center text-muted`}>Loading AI settings...</section>
+    ) : (
+      <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+        <section className={panel}>
+          <div className="border-b border-line px-6 py-5"><h2 className="text-base font-semibold">AI Receptionist</h2><p className="mt-1 text-muted">Manage how your assistant greets callers on {currentAiNumber || 'your AI line'}.</p></div>
+          <div className="grid gap-4 p-6 sm:grid-cols-2">
+            <Field label="Primary Language"><Select label="Primary Language" options={languageOptions} value={draft.language} onChange={next => set('language', next)} /></Field>
+            <Field label="Voice Type"><Select label="Voice Type" options={voiceOptions} value={draft.voice_type} onChange={next => set('voice_type', next)} /></Field>
+            <div className="flex items-end sm:col-span-2"><Button icon="play" onClick={preview}>Preview Voice</Button></div>
+            <div className="sm:col-span-2"><Field label="Greeting Message"><textarea className={`${field} min-h-24 w-full py-3`} value={draft.greeting_message} onChange={e => set('greeting_message', e.target.value)} /></Field></div>
+          </div>
+        </section>
+        <section className={panel}>
+          <div className="border-b border-line px-6 py-5"><h2 className="text-base font-semibold">After-Hours Fallback</h2><p className="mt-1 text-muted">Instructions the AI follows when callers reach out outside clinic hours.</p></div>
+          <div className="p-6">
+            <Field label="Fallback Behavior / Message"><textarea className={`${field} min-h-36 w-full py-3`} value={draft.after_hours_fallback} onChange={e => set('after_hours_fallback', e.target.value)} placeholder="Describe how the AI should respond after hours..." /></Field>
+          </div>
+        </section>
+      </div>
+    )}
   </>
 }
 function Billing({ plan, setPlan, setModal, notify }: { plan: string; setPlan: (plan: string) => void; setModal: (modal: Modal) => void; notify: (text: string) => void }) {

@@ -80,6 +80,22 @@ export type CallLog = {
   transcript: string | null
   audio_url: string | null
 }
+export type DoctorRow = {
+  id: number | string
+  ai_number: string
+  name: string
+  specialty: string
+  timings: string | null
+  days: string | string[] | null
+  available: boolean
+}
+export type AISettingsRow = {
+  ai_number: string
+  greeting_message: string
+  language: string
+  voice_type: string
+  after_hours_fallback: string
+}
 export type Hospital = { id: number | string; name: string; category: string; ai_number: string; status: string; plan: string; admin_email?: string | null; calls?: number }
 export const seedHospitals: Hospital[] = [
   ['City Care Hospital', 'Multi-Specialty', '+91 80 4567 1200', 1284, 'Active'],
