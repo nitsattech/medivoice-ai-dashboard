@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { day, formatDate, specialties, languages, categories, plans, week, seedDoctors, makeDoctor, seedAppointments, displayTime, duration, type Appointment, type CallLog, type Doctor, type Hospital, type Schedule } from './demo'
-import { supabase } from './lib/supabase'
+import { supabase, createAuthClient } from './lib/supabase'
 
 const paths: Record<string, string> = {
   grid: 'M4 4h16v16H4zM4 11h16M11 4v16', calendar: 'M4 6h16v15H4zM8 3v6m8-6v6M4 10h16m-11 5 2 2 4-4',
@@ -22,7 +22,7 @@ const paths: Record<string, string> = {
   gear: 'm10 3 4 0 1 3 3 1 3 3-2 2 1 3-2 3-3-1-2 4h-3l-1-4-3 1-2-3 1-3-2-2 3-3 3-1zM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
   trash: 'M4 6h16M9 6V3h6v3m3 0-1 15H7L6 6m4 4v7m4-7v7', close: 'm6 6 12 12M18 6 6 18', filter: 'M3 4h18l-7 8v7l-4 2v-9z',
   share: 'M7 12l10-6M7 12l10 6M7 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm14-6a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm0 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z',
-  file: 'M5 3h9l5 5v13H5zM14 3v6h5M8 13h8m-8 4h8', disc: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-6 0a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
+  file: 'M5 3h9l5 5v13H5zM14 3v6h5M8 13h8m-8 4h8', copy: 'M9 9h10v10H9zM5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1', disc: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-6 0a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
   hourglass: 'M6 3h12M6 21h12M7 3v3l5 6 5-6V3M7 21v-3l5-6 5 6v3',
   help: 'M10 9a2 2 0 1 1 3 2c-1 1-1 1-1 2m0 4h.01M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z',
   bolt: 'm13 2-9 12h7l-1 8 10-12h-7z', rupee: 'M5 4h14M5 9h14M8 4c9 0 9 10 0 10H5l11 7', menu: 'M4 6h16M4 12h16M4 18h16',
@@ -128,6 +128,53 @@ function TranscriptView({ transcript, patientName }: { transcript: string | null
   if (!lines.length) return <p className="rounded-lg border border-line bg-canvas p-3 text-muted">No transcript available for this call.</p>
   return <div className="space-y-4">{lines.map((line, i) => <div key={i} className={`flex items-start gap-2.5 ${line.isAI ? 'pr-4' : 'justify-end pl-9'}`}>{line.isAI && <span className={`${center} size-8 rounded-full bg-brand text-white`}><Icon name="bot" size={15} /></span>}<div className={line.isAI ? '' : 'text-right'}><p className={`mb-1 text-xs font-medium ${line.isAI ? 'text-deep' : 'text-muted'}`}>{line.speaker}</p><p className={`rounded-xl border px-3.5 py-2.5 text-left ${line.isAI ? 'border-teal-100 bg-mint' : 'border-transparent bg-soft'}`}>{line.text}</p></div></div>)}</div>
 }
+const generateTempPassword = () => {
+  const buffer = new Uint32Array(1)
+  crypto.getRandomValues(buffer)
+  return `Med@${String(buffer[0] % 10000).padStart(4, '0')}`
+}
+function OnboardSuccessContent({ hospitalName, aiNumber, email, password, authError, onClose, notify }: { hospitalName: string; aiNumber: string; email?: string; password?: string; authError?: string; onClose: () => void; notify: (text: string) => void }) {
+  const [copied, setCopied] = useState(false)
+  const copyCredentials = async () => {
+    const lines = [
+      `MediVoice AI - Hospital Portal Credentials`,
+      `Hospital: ${hospitalName}`,
+      `Assigned AI Number: ${aiNumber}`,
+      ...(email ? [`Login Email: ${email}`] : []),
+      ...(password && !authError ? [`Temporary Password: ${password}`] : []),
+      `Portal URL: ${window.location.origin}`,
+    ]
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'))
+      setCopied(true)
+      notify('Credentials copied to clipboard')
+      setTimeout(() => setCopied(false), 2500)
+    } catch {
+      notify('Could not copy automatically. Please copy manually.')
+    }
+  }
+  return <div className="space-y-5">
+    <div className="flex items-start gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4">
+      <span className={`${center} size-9 rounded-full bg-brand text-white`}><Icon name="check" size={18} /></span>
+      <div>
+        <p className="font-semibold text-deep">Hospital Onboarded Successfully</p>
+        <p className="mt-0.5 text-xs text-muted">{authError ? 'The hospital record was saved, but the login account could not be created.' : email && password ? 'Share these credentials with the hospital admin so they can sign in.' : 'The hospital record has been created and is pending activation.'}</p>
+      </div>
+    </div>
+    {authError && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700">Auth account error: {authError}</div>}
+    <div className="grid gap-3 rounded-xl border border-line bg-canvas p-4 sm:grid-cols-2">
+      <div><p className="text-xs font-medium text-muted">Hospital Name</p><p className="mt-0.5 font-semibold text-ink">{hospitalName}</p></div>
+      <div><p className="text-xs font-medium text-muted">Assigned AI Number</p><p className="mt-0.5 font-semibold text-ink">{aiNumber}</p></div>
+      <div><p className="text-xs font-medium text-muted">Login Email</p><p className="mt-0.5 break-all font-semibold text-ink">{email || 'Not assigned'}</p></div>
+      <div><p className="text-xs font-medium text-muted">Temporary Password</p><p className="mt-0.5 font-mono font-semibold text-ink">{authError ? 'Creation failed' : password || 'Not set'}</p></div>
+    </div>
+    {email && password && !authError && <p className="text-xs text-muted">Note: If email confirmation is enabled in Supabase Auth, the client must verify their email before signing in.</p>}
+    <div className="flex flex-wrap justify-end gap-2">
+      <Button onClick={onClose}>Done</Button>
+      <Button primary icon={copied ? 'check' : 'copy'} onClick={() => { void copyCredentials() }}>{copied ? 'Copied!' : 'Copy Credentials'}</Button>
+    </div>
+  </div>
+}
 function recording(call: CallLog) {
   if (!call.audio_url) return
   const anchor = document.createElement('a')
@@ -154,9 +201,89 @@ function Dialog({ modal, close }: { modal: Modal; close: () => void }) {
   return <dialog ref={ref} aria-labelledby="dialog-heading" onCancel={e => { e.preventDefault(); close() }} onClick={e => { if (e.target === e.currentTarget) close() }} className="m-auto max-h-[90vh] w-[min(93vw,560px)] overflow-auto rounded-xl border border-line bg-white text-ink shadow-xl backdrop:bg-slate-900/35"><div className="flex items-center justify-between gap-3 border-b border-line px-6 py-3"><h2 id="dialog-heading" className="text-lg font-bold">{modal.title}</h2><IconButton icon="close" label="Close dialog" onClick={close} /></div><div className="p-6">{modal.content}</div></dialog>
 }
 
+function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState('')
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setError('')
+    const trimmedEmail = email.trim()
+    if (!trimmedEmail || !password) {
+      setError('Please enter your email and password.')
+      return
+    }
+    setSubmitting(true)
+    try {
+      const { data, error: signInError } = await supabase.auth.signInWithPassword({
+        email: trimmedEmail,
+        password,
+      })
+      if (signInError) {
+        setError(signInError.message)
+        return
+      }
+      if (data.user?.email) onSuccess(data.user.email)
+    } catch {
+      setError('Unable to sign in right now. Please try again.')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+  return <main className="grid min-h-screen place-items-center bg-canvas p-5">
+    <div className={`${panel} w-full max-w-[420px] overflow-hidden`}>
+      <div className="border-b border-line bg-white px-8 pt-8 pb-6 text-center">
+        <div className={`${center} mx-auto mb-4 size-12 rounded-xl bg-brand text-white shadow-sm`}><Icon name="mic" size={22} /></div>
+        <h1 className="text-2xl font-bold tracking-[-0.035em] text-ink">MediVoice AI</h1>
+        <p className="mt-1.5 text-sm text-muted">Sign in to manage your AI receptionist portal</p>
+      </div>
+      <form className="space-y-4 p-8" onSubmit={e => { void handleSubmit(e) }}>
+        {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-700">{error}</div>}
+        <Field label="Email address">
+          <input
+            type="email"
+            autoComplete="email"
+            required
+            placeholder="name@hospital.com"
+            className={`${field} w-full`}
+            value={email}
+            onChange={e => { setEmail(e.target.value); setError('') }}
+          />
+        </Field>
+        <Field label="Password">
+          <div className="relative">
+            <input
+              type={showPassword ? 'text' : 'password'}
+              autoComplete="current-password"
+              required
+              placeholder="Enter your password"
+              className={`${field} w-full pr-10`}
+              value={password}
+              onChange={e => { setPassword(e.target.value); setError('') }}
+            />
+            <button
+              type="button"
+              aria-label={showPassword ? 'Hide password' : 'Show password'}
+              onClick={() => setShowPassword(value => !value)}
+              className={`${center} absolute top-1/2 right-1.5 size-8 -translate-y-1/2 rounded-md text-muted hover:bg-soft`}
+            >
+              <Icon name="eye" size={16} />
+            </button>
+          </div>
+        </Field>
+        <Button primary type="submit" disabled={submitting} className="mt-2 w-full">
+          {submitting ? 'Signing in...' : 'Sign In'}
+        </Button>
+        <p className="pt-2 text-center text-xs text-muted">Access is granted to Super Admins and assigned hospital administrators.</p>
+      </form>
+    </div>
+  </main>
+}
+
 export default function App() {
   const [route, setRoute] = useState(routeFromHash)
-  const { page, admin } = route
   const [query, setQuery] = useState('')
   const [navOpen, setNavOpen] = useState(false)
   const [modal, setModal] = useState<Modal | null>(null)
@@ -165,31 +292,147 @@ export default function App() {
   const [appointments, setAppointments] = useState(seedAppointments)
   const [doctors, setDoctors] = useState(seedDoctors)
   const [hospitals, setHospitals] = useState<Hospital[]>([])
-  const [hospitalsLoading, setHospitalsLoading] = useState(true)
+  const [hospitalsLoading, setHospitalsLoading] = useState(false)
   const [hospitalsError, setHospitalsError] = useState('')
   const [callLogs, setCallLogs] = useState<CallLog[]>([])
-  const [callLogsLoading, setCallLogsLoading] = useState(true)
+  const [callLogsLoading, setCallLogsLoading] = useState(false)
   const [callLogsError, setCallLogsError] = useState('')
   const [selectedCallId, setSelectedCallId] = useState<CallLog['id'] | null>(null)
   const [autoPlay, setAutoPlay] = useState(false)
   const [settings, setSettings] = useState({ agent: 'Aria', voice: 'Aria · Warm & professional', language: 'English', online: true, booking: true, transfer: true, transcripts: true, greeting: 'Good morning, City Care Hospital. How can I help you today?' })
   const [plan, setPlan] = useState('Professional')
   const [draft, setDraft] = useState<OnboardData | null>(null)
-  const [session, setSession] = useState(true)
+  const [authLoading, setAuthLoading] = useState(true)
+  const [authUser, setAuthUser] = useState<{ id: string; email: string } | null>(null)
+  const [userRole, setUserRole] = useState<'super_admin' | 'hospital_admin' | 'unauthorized' | null>(null)
+  const [assignedHospital, setAssignedHospital] = useState<Hospital | null>(null)
+  const [authError, setAuthError] = useState('')
+  const resolvedUserRef = useRef<string | null>(null)
+  const isSuperAdmin = userRole === 'super_admin'
+  const isHospitalAdmin = userRole === 'hospital_admin'
+  const admin = isSuperAdmin ? route.admin : false
+  const page = admin || route.admin === admin ? route.page : 'Overview'
+  const activeHospitalName = isHospitalAdmin && assignedHospital ? assignedHospital.name : 'City Care Hospital'
+  const activeAiNumber = isHospitalAdmin && assignedHospital ? assignedHospital.ai_number : null
+  const resolveRole = useCallback(async (email: string) => {
+    const normalized = email.trim().toLowerCase()
+    setAuthError('')
+    if (normalized === 'admin@medivoice.ai') {
+      setUserRole('super_admin')
+      setAssignedHospital(null)
+      setRoute({ page: 'Overview', admin: true })
+      window.location.hash = '#admin/Overview'
+      return
+    }
+    const { data, error } = await supabase
+      .from('hospitals')
+      .select('id, name, category, ai_number, status, plan, admin_email')
+      .ilike('admin_email', normalized)
+      .limit(1)
+    if (error) {
+      if (normalized.endsWith('@medivoice.ai')) {
+        setUserRole('super_admin')
+        setAssignedHospital(null)
+        setRoute({ page: 'Overview', admin: true })
+        window.location.hash = '#admin/Overview'
+        return
+      }
+      setAuthError(`Could not verify hospital assignment: ${error.message}`)
+      setUserRole('unauthorized')
+      setAssignedHospital(null)
+      return
+    }
+    const matched = (data ?? [])[0] as Hospital | undefined
+    if (matched) {
+      setUserRole('hospital_admin')
+      setAssignedHospital(matched)
+      setRoute({ page: 'Overview', admin: false })
+      if (window.location.hash.startsWith('#admin/')) window.location.hash = '#Overview'
+      return
+    }
+    if (normalized.endsWith('@medivoice.ai')) {
+      setUserRole('super_admin')
+      setAssignedHospital(null)
+      setRoute({ page: 'Overview', admin: true })
+      window.location.hash = '#admin/Overview'
+      return
+    }
+    setUserRole('unauthorized')
+    setAssignedHospital(null)
+  }, [])
   useEffect(() => {
-    const update = () => { setRoute(routeFromHash()); setQuery(''); setMenu(''); setNavOpen(false); window.scrollTo(0, 0) }
+    let active = true
+    const init = async () => {
+      const { data, error } = await supabase.auth.getSession()
+      if (!active) return
+      if (error) setAuthError(error.message)
+      const user = data.session?.user
+      if (user?.email) {
+        resolvedUserRef.current = user.email.toLowerCase()
+        setAuthUser({ id: user.id, email: user.email })
+        await resolveRole(user.email)
+      } else {
+        resolvedUserRef.current = null
+        setAuthUser(null)
+        setUserRole(null)
+        setAssignedHospital(null)
+      }
+      if (active) setAuthLoading(false)
+    }
+    void init()
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      const user = session?.user
+      if (!user?.email) {
+        resolvedUserRef.current = null
+        setAuthUser(null)
+        setUserRole(null)
+        setAssignedHospital(null)
+        setAuthError('')
+        setHospitals([])
+        setCallLogs([])
+        setSelectedCallId(null)
+        setModal(null)
+        setMenu('')
+        setAuthLoading(false)
+        return
+      }
+      const nextEmail = user.email.toLowerCase()
+      setAuthUser({ id: user.id, email: user.email })
+      if (resolvedUserRef.current !== nextEmail) {
+        resolvedUserRef.current = nextEmail
+        setAuthLoading(true)
+        void resolveRole(user.email).finally(() => setAuthLoading(false))
+      }
+    })
+    return () => {
+      active = false
+      subscription.unsubscribe()
+    }
+  }, [resolveRole])
+  useEffect(() => {
+    const update = () => {
+      const next = routeFromHash()
+      if (isHospitalAdmin && next.admin) {
+        window.location.hash = '#Overview'
+        setRoute({ page: 'Overview', admin: false })
+      } else {
+        setRoute(next)
+      }
+      setQuery(''); setMenu(''); setNavOpen(false); window.scrollTo(0, 0)
+    }
     window.addEventListener('hashchange', update)
     return () => window.removeEventListener('hashchange', update)
-  }, [])
+  }, [isHospitalAdmin])
   useEffect(() => { if (!toast) return; const timer = setTimeout(() => setToast(''), 4200); return () => clearTimeout(timer) }, [toast])
   const fetchHospitals = useCallback(async (silent = false) => {
+    if (!isSuperAdmin) return
     if (!silent) {
       setHospitalsLoading(true)
       setHospitalsError('')
     }
     const { data, error } = await supabase
       .from('hospitals')
-      .select('id, name, category, ai_number, status, plan')
+      .select('id, name, category, ai_number, status, plan, admin_email')
     if (error) {
       if (!silent) {
         setHospitalsError(error.message)
@@ -206,11 +449,13 @@ export default function App() {
         ai_number: row.ai_number,
         status: row.status,
         plan: row.plan,
+        admin_email: row.admin_email ?? null,
       }))
     )
     if (!silent) setHospitalsLoading(false)
-  }, [])
+  }, [isSuperAdmin])
   useEffect(() => {
+    if (!isSuperAdmin) return
     void fetchHospitals()
     const channel = supabase
       .channel('hospitals-realtime')
@@ -225,16 +470,21 @@ export default function App() {
     return () => {
       void supabase.removeChannel(channel)
     }
-  }, [fetchHospitals])
+  }, [isSuperAdmin, fetchHospitals])
   const fetchCallLogs = useCallback(async (silent = false) => {
+    if (!isSuperAdmin && !activeAiNumber) return
     if (!silent) {
       setCallLogsLoading(true)
       setCallLogsError('')
     }
-    const { data, error } = await supabase
+    let request = supabase
       .from('call_logs')
       .select('id, created_at, ai_number, patient_name, patient_phone, doctor_name, appointment_time, status, duration_seconds, transcript, audio_url')
       .order('created_at', { ascending: false })
+    if (activeAiNumber) {
+      request = request.eq('ai_number', activeAiNumber)
+    }
+    const { data, error } = await request
     if (error) {
       if (!silent) {
         setCallLogsError(error.message)
@@ -245,10 +495,12 @@ export default function App() {
     setCallLogsError('')
     setCallLogs((data ?? []) as CallLog[])
     if (!silent) setCallLogsLoading(false)
-  }, [])
+  }, [isSuperAdmin, activeAiNumber])
   useEffect(() => {
+    if (!isSuperAdmin && !activeAiNumber) return
     void fetchCallLogs()
     const upsertCallLog = (row: CallLog) => {
+      if (activeAiNumber && row.ai_number !== activeAiNumber) return
       setCallLogs(current => {
         const exists = current.some(item => item.id === row.id)
         const next = exists
@@ -258,7 +510,7 @@ export default function App() {
       })
     }
     const channel = supabase
-      .channel('call-logs-realtime')
+      .channel(`call-logs-realtime-${activeAiNumber ?? 'all'}`)
       .on(
         'postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'call_logs' },
@@ -281,7 +533,7 @@ export default function App() {
       clearInterval(interval)
       void supabase.removeChannel(channel)
     }
-  }, [fetchCallLogs])
+  }, [isSuperAdmin, activeAiNumber, fetchCallLogs])
   const toggleHospitalStatus = async (item: Hospital, nextStatus: 'Active' | 'Paused') => {
     const previous = item.status
     setHospitals(items => items.map(entry => entry.id === item.id ? { ...entry, status: nextStatus } : entry))
@@ -297,23 +549,48 @@ export default function App() {
     notify(`${item.name} ${nextStatus === 'Active' ? 'activated' : 'paused'}`)
   }
   const createHospital = async (value: OnboardData): Promise<boolean> => {
+    const hospitalName = value.name.trim()
+    const aiNumber = value.aiNumber.trim()
+    const adminEmail = value.adminEmail.trim().toLowerCase()
+    const tempPassword = value.tempPassword.trim()
     const { error } = await supabase
       .from('hospitals')
       .insert({
-        name: value.name.trim(),
+        name: hospitalName,
         category: value.category,
-        ai_number: value.aiNumber.trim(),
+        ai_number: aiNumber,
         status: 'Pending',
         plan: value.plan,
+        admin_email: adminEmail || null,
       })
     if (error) {
       notify(`Failed to create hospital: ${error.message}`)
       return false
     }
+    let authSignUpError = ''
+    if (adminEmail && tempPassword) {
+      const secondaryClient = createAuthClient()
+      const { error: signUpError } = await secondaryClient.auth.signUp({
+        email: adminEmail,
+        password: tempPassword,
+      })
+      if (signUpError) authSignUpError = signUpError.message
+    }
     await fetchHospitals()
     setDraft(null)
     go('Hospitals Directory')
-    notify('Hospital created · pending activation')
+    setModal({
+      title: 'Hospital Onboarded Successfully',
+      content: <OnboardSuccessContent
+        hospitalName={hospitalName}
+        aiNumber={aiNumber}
+        email={adminEmail || undefined}
+        password={tempPassword || undefined}
+        authError={authSignUpError || undefined}
+        onClose={close}
+        notify={notify}
+      />,
+    })
     return true
   }
   const updateHospital = async (updated: Hospital): Promise<boolean> => {
@@ -327,6 +604,7 @@ export default function App() {
         ai_number: updated.ai_number,
         plan: updated.plan,
         status: updated.status,
+        admin_email: updated.admin_email?.trim().toLowerCase() || null,
       })
       .eq('id', updated.id)
     if (error) {
@@ -355,9 +633,10 @@ export default function App() {
   const notify = (text: string) => setToast(text)
   const close = () => setModal(null)
   const go = (next: string, toAdmin = admin) => {
-    const hash = `#${toAdmin ? 'admin/' : ''}${encodeURIComponent(next)}`
+    const allowedAdmin = isSuperAdmin ? toAdmin : false
+    const hash = `#${allowedAdmin ? 'admin/' : ''}${encodeURIComponent(next)}`
     if (window.location.hash !== hash) window.location.hash = hash
-    setRoute({ page: next, admin: toAdmin }); setQuery(''); setMenu(''); setNavOpen(false); window.scrollTo(0, 0)
+    setRoute({ page: next, admin: allowedAdmin }); setQuery(''); setMenu(''); setNavOpen(false); window.scrollTo(0, 0)
   }
   const doctorFor = (id: number) => doctors.find(doctor => doctor.id === id) ?? doctors[0]
   const appointmentForm = (item?: Appointment) => setModal({
@@ -393,14 +672,22 @@ export default function App() {
     download(filename, csv([['Patient', 'Phone', 'Doctor', 'Appointment Time', 'AI Number', 'Duration', 'Status'], ...items.map(item => [item.patient_name ?? '', item.patient_phone ?? '', item.doctor_name ?? '', item.appointment_time ?? item.created_at ?? '', item.ai_number ?? '', duration(Math.max(0, Math.round(Number(item.duration_seconds) || 0))), item.status ?? ''])]), 'text/csv')
     notify('Report downloaded')
   }
-  const signOut = () => setModal({ title: 'Log out of the demo?', content: <div><p className="mb-5 text-muted">This pauses access to the demo. Your changes remain available while this tab is open.</p><div className="flex justify-end gap-2"><Button onClick={close}>Cancel</Button><Button primary onClick={() => { close(); setSession(false) }}>Log out</Button></div></div> })
+  const signOut = () => {
+    setMenu('')
+    close()
+    void supabase.auth.signOut().then(({ error }) => {
+      if (error) notify(`Failed to sign out: ${error.message}`)
+    })
+  }
   const showSearchResults = query.trim() && (admin ? ['Onboard New Hospital', 'Billing & Subscriptions', 'Settings', 'AI Voice Configuration'].includes(page) : ['AI Settings', 'Billing & Usage'].includes(page))
   const searchResults = admin
-    ? hospitals.filter(item => matches(query, [item.name, item.ai_number, item.category, item.plan])).map(item => ({ id: item.id, label: item.name, sub: item.ai_number, select: () => { setQuery(''); setModal({ title: item.name, content: <div className="space-y-4"><Stack title={item.category} sub={item.ai_number} /><Stack title={`Plan: ${item.plan || '—'}`} sub={`${(item.calls ?? 0).toLocaleString()} calls this month`} /><Badge dot>{item.status}</Badge></div> }) } }))
+    ? hospitals.filter(item => matches(query, [item.name, item.ai_number, item.category, item.plan, item.admin_email])).map(item => ({ id: item.id, label: item.name, sub: item.ai_number, select: () => { setQuery(''); setModal({ title: item.name, content: <div className="space-y-4"><Stack title={item.category} sub={item.ai_number} /><Stack title={`Plan: ${item.plan || '—'}`} sub={item.admin_email ? `Admin: ${item.admin_email}` : `${(item.calls ?? 0).toLocaleString()} calls this month`} /><Badge dot>{item.status}</Badge></div> }) } }))
     : callLogs.filter(item => matches(query, [item.patient_name, item.patient_phone, item.doctor_name, item.ai_number, item.status, item.transcript])).map(item => ({ id: item.id, label: item.patient_name || 'Unknown Caller', sub: item.doctor_name || item.patient_phone, select: () => { setQuery(''); showCallDetails(item) } }))
   const searchPlaceholder = admin ? 'Search hospitals, numbers, or records...' : page === 'Call Logs & Recordings' ? 'Search calls, numbers, or transcripts...' : page === 'Doctors & Timings' ? 'Search doctors, departments, or slots...' : 'Search patients, doctors, or appointments...'
   const brand = <><span className={`${center} size-9 rounded-xl bg-brand text-white`}><Icon name="mic" size={18} /></span><span className="text-lg font-bold tracking-[-0.035em]">MediVoice AI</span></>
-  if (!session) return <main className="grid min-h-screen place-items-center p-5"><div className={`${panel} w-full max-w-md space-y-5 p-8`}><div className="flex items-center gap-2.5">{brand}</div><h1 className="text-2xl font-bold">You’re logged out of the demo</h1><Button primary onClick={() => setSession(true)}>Return to demo</Button></div></main>
+  if (authLoading) return <main className="grid min-h-screen place-items-center bg-canvas p-5"><div className={`${panel} flex flex-col items-center gap-3 p-8 text-center`}><div className="flex items-center gap-2.5">{brand}</div><p className="text-sm text-muted">Checking your session...</p></div></main>
+  if (!authUser) return <LoginScreen onSuccess={email => { resolvedUserRef.current = email.toLowerCase(); setAuthLoading(true); void resolveRole(email).finally(() => setAuthLoading(false)) }} />
+  if (userRole === 'unauthorized') return <main className="grid min-h-screen place-items-center bg-canvas p-5"><div className={`${panel} w-full max-w-md space-y-5 p-8`}><div className="flex items-center gap-2.5">{brand}</div><h1 className="text-xl font-bold">Account not linked to a hospital</h1><p className="text-sm text-muted">{authError || `The account ${authUser.email} is not assigned as a Super Admin or Hospital Admin.`}</p><Button primary onClick={signOut} className="w-full">Sign Out</Button></div></main>
   return <div className="min-h-screen lg:pl-60">
     {navOpen && <button type="button" aria-label="Close sidebar" onClick={() => setNavOpen(false)} className="fixed inset-0 z-30 bg-slate-900/30 lg:hidden" />}
     <aside className={`fixed inset-y-0 left-0 z-40 flex w-60 flex-col border-r border-line bg-white px-5 pb-5 transition-transform ${navOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}`}>
@@ -413,8 +700,8 @@ export default function App() {
         })}
       </nav>
       <div className="mt-auto space-y-1 pt-5">
-        {admin ? <><button className="flex min-h-11 items-center gap-3 rounded-lg px-3.5 text-left text-slate-700 hover:bg-canvas" onClick={() => go('Overview', false)}><Icon name="left" /> Hospital Workspace</button><div className="flex items-center gap-2.5 rounded-xl border border-line bg-canvas p-2.5"><span className={`${center} size-9 rounded-full bg-brand font-semibold text-white`}>AC</span><div className="min-w-0 flex-1"><p className="truncate font-semibold">Admin Console</p><p className="truncate text-xs text-muted">Platform Owner</p></div><IconButton icon="exit" label="Logout" onClick={signOut} /></div></> : <div className="space-y-1 border-t border-line pt-3">
-          {clinicNav.slice(5).map(([label, icon]) => <a key={label} href={label === 'Super Admin' ? '#admin/Overview' : '#Billing%20%26%20Usage'} onClick={e => { e.preventDefault(); label === 'Super Admin' ? go('Overview', true) : go(label) }} aria-current={page === label ? 'page' : undefined} className={`flex min-h-10 items-center gap-3.5 rounded-lg px-3.5 font-medium ${page === label ? 'bg-mint text-deep' : 'text-slate-700 hover:bg-canvas'}`}><Icon name={icon} />{label}</a>)}
+        {admin ? <><button className="flex min-h-11 items-center gap-3 rounded-lg px-3.5 text-left text-slate-700 hover:bg-canvas" onClick={() => go('Overview', false)}><Icon name="left" /> Hospital Workspace</button><div className="flex items-center gap-2.5 rounded-xl border border-line bg-canvas p-2.5"><span className={`${center} size-9 rounded-full bg-brand font-semibold text-white`}>AC</span><div className="min-w-0 flex-1"><p className="truncate font-semibold">Admin Console</p><p className="truncate text-xs text-muted">{authUser.email}</p></div><IconButton icon="exit" label="Logout" onClick={signOut} /></div></> : <div className="space-y-1 border-t border-line pt-3">
+          {clinicNav.slice(5).filter(([label]) => label !== 'Super Admin' || isSuperAdmin).map(([label, icon]) => <a key={label} href={label === 'Super Admin' ? '#admin/Overview' : '#Billing%20%26%20Usage'} onClick={e => { e.preventDefault(); label === 'Super Admin' ? go('Overview', true) : go(label) }} aria-current={page === label ? 'page' : undefined} className={`flex min-h-10 items-center gap-3.5 rounded-lg px-3.5 font-medium ${page === label ? 'bg-mint text-deep' : 'text-slate-700 hover:bg-canvas'}`}><Icon name={icon} />{label}</a>)}
           <button onClick={signOut} className="flex min-h-10 w-full items-center gap-3.5 rounded-lg px-3.5 text-slate-700 hover:bg-canvas"><Icon name="exit" />Logout</button>
         </div>}
       </div>
@@ -428,26 +715,26 @@ export default function App() {
         {!admin && <button onClick={() => go('AI Settings')} className="hidden sm:block"><Badge dot tone={settings.online ? 'green' : 'gray'}>{settings.online ? 'AI Agent: Online • Live' : 'AI Agent: Offline'}</Badge></button>}
         <div className="relative"><IconButton icon="bell" label="Notifications" boxed onClick={() => setMenu(menu === 'alerts' ? '' : 'alerts')}><span className="absolute top-2 right-2 size-2.5 rounded-full border-2 border-white bg-red-500" /></IconButton>
           {menu === 'alerts' && <div className={`${panel} absolute top-12 right-0 w-64 p-4`}><p className="mb-2 font-semibold">Notifications</p><p className="text-muted">You’re viewing the demo workspace. There are no new alerts.</p></div>}</div>
-        {admin ? <><IconButton icon="help" label="Help" boxed onClick={() => setModal({ title: 'Super Admin Help', content: <p className="text-muted">Use the directory to manage hospitals or start onboarding. Changes are for this browser session only.</p> })} /><div className="hidden items-center gap-2 rounded-lg border border-line px-3 py-2.5 text-slate-700 xl:flex"><Icon name="calendar" size={15} />{formatDate(day(), true)}</div></> : <div className="relative border-l border-line pl-2.5 sm:pl-4"><button className="flex min-h-11 items-center gap-2.5 font-semibold" aria-expanded={menu === 'account'} onClick={() => setMenu(menu === 'account' ? '' : 'account')}><span className={`${center} size-9 rounded-full bg-[#c7f8ee] text-deep`}>CC</span><span className="hidden xl:inline">City Care Hospital - Admin</span><Icon name="down" size={14} className="text-muted" /></button>
-          {menu === 'account' && <div className={`${panel} absolute top-12 right-0 w-56 p-2`}><button className="block w-full rounded-lg p-2 text-left hover:bg-canvas" onClick={() => go('Overview', true)}>Switch to Super Admin</button><button className="block w-full rounded-lg p-2 text-left hover:bg-canvas" onClick={() => { setMenu(''); signOut() }}>Log out</button></div>}</div>}
+        {admin ? <><IconButton icon="help" label="Help" boxed onClick={() => setModal({ title: 'Super Admin Help', content: <p className="text-muted">Use the directory to manage hospitals or start onboarding.</p> })} /><div className="hidden items-center gap-2 rounded-lg border border-line px-3 py-2.5 text-slate-700 xl:flex"><Icon name="calendar" size={15} />{formatDate(day(), true)}</div></> : <div className="relative border-l border-line pl-2.5 sm:pl-4"><button className="flex min-h-11 items-center gap-2.5 font-semibold" aria-expanded={menu === 'account'} onClick={() => setMenu(menu === 'account' ? '' : 'account')}><span className={`${center} size-9 rounded-full bg-[#c7f8ee] text-deep`}>{initials(activeHospitalName)}</span><span className="hidden xl:inline">{activeHospitalName}{isHospitalAdmin ? '' : ' - Admin'}</span><Icon name="down" size={14} className="text-muted" /></button>
+          {menu === 'account' && <div className={`${panel} absolute top-12 right-0 w-56 p-2`}><p className="truncate border-b border-line px-2 pt-1 pb-2 text-xs text-muted">{authUser.email}</p>{isSuperAdmin && <button className="mt-1 block w-full rounded-lg p-2 text-left hover:bg-canvas" onClick={() => go('Overview', true)}>Switch to Super Admin</button>}<button className="mt-1 block w-full rounded-lg p-2 text-left hover:bg-canvas" onClick={signOut}>Log out</button></div>}</div>}
       </div>
     </header>
     <main className="p-4 sm:p-8">
-      {!admin && page === 'Overview' && <Overview callLogs={callLogs} loading={callLogsLoading} error={callLogsError} onRetry={() => void fetchCallLogs()} query={query} onNew={() => appointmentForm()} exportLogs={items => exportCallLogs(items, 'medivoice-appointments.csv')} onViewDetails={showCallDetails} notify={notify} />}
+      {!admin && page === 'Overview' && <Overview hospitalName={activeHospitalName} callLogs={callLogs} loading={callLogsLoading} error={callLogsError} onRetry={() => void fetchCallLogs()} query={query} onNew={() => appointmentForm()} exportLogs={items => exportCallLogs(items, 'medivoice-appointments.csv')} onViewDetails={showCallDetails} notify={notify} />}
       {!admin && page === 'Appointments' && <Appointments callLogs={callLogs} loading={callLogsLoading} error={callLogsError} onRetry={() => void fetchCallLogs()} query={query} onNew={() => appointmentForm()} exportLogs={items => exportCallLogs(items, 'medivoice-appointments.csv')} onView={showCallDetails} />}
       {(!admin && page === 'Call Logs & Recordings' || admin && page === 'Call Analytics') && <Calls callLogs={callLogs} loading={callLogsLoading} error={callLogsError} onRetry={() => void fetchCallLogs()} query={query} selectedId={selectedCallId} selectCall={item => { setSelectedCallId(item.id); setAutoPlay(false) }} autoPlay={autoPlay} notify={notify} exportLogs={exportCallLogs} />}
       {!admin && page === 'Doctors & Timings' && <Doctors doctors={doctors} query={query} saveDoctor={doctor => setDoctors(items => items.map(item => item.id === doctor.id ? doctor : item))} addDoctor={doctor => setDoctors(items => [...items, doctor])} setModal={setModal} close={close} notify={notify} />}
       {(!admin && page === 'AI Settings' || admin && ['AI Voice Configuration', 'Settings'].includes(page)) && <AISettings key={page} value={settings} onSave={next => { setSettings(next); notify('AI settings saved for this session') }} notify={notify} />}
       {(!admin && page === 'Billing & Usage' || admin && page === 'Billing & Subscriptions') && <Billing plan={plan} setPlan={next => { setPlan(next); close(); notify('Demo subscription updated') }} setModal={setModal} notify={notify} />}
       {admin && ['Overview', 'Hospitals Directory'].includes(page) && <Hospitals key={page} hospitals={hospitals} loading={hospitalsLoading} error={hospitalsError} onRetry={() => void fetchHospitals()} query={query} onOnboard={() => go('Onboard New Hospital')} onToggleStatus={toggleHospitalStatus} onUpdate={updateHospital} onDelete={deleteHospital} close={close} setModal={setModal} />}
-      {admin && page === 'Onboard New Hospital' && <Onboard draft={draft} onDraft={value => { setDraft(value); notify('Draft saved for this session') }} cancel={() => go('Hospitals Directory')} onCreate={createHospital} />}
+      {admin && page === 'Onboard New Hospital' && <Onboard draft={draft} onDraft={value => { setDraft(value); notify('Draft saved for this session') }} cancel={() => go('Hospitals Directory')} onCreate={createHospital} notify={notify} />}
     </main>
     {modal && <Dialog modal={modal} close={close} />}
     {toast && <div role="status" className="fixed right-5 bottom-5 z-50 flex max-w-[calc(100vw-40px)] items-center gap-3 rounded-xl border border-teal-200 bg-mint py-2 pr-2 pl-4 font-semibold text-deep shadow-lg"><Icon name="check" />{toast}<IconButton icon="close" label="Dismiss notification" onClick={() => setToast('')} /></div>}
   </div>
 }
 
-function Overview({ callLogs, loading, error, onRetry, query, onNew, exportLogs, onViewDetails, notify }: { callLogs: CallLog[]; loading: boolean; error: string; onRetry: () => void; query: string; onNew: () => void; exportLogs: (items: CallLog[]) => void; onViewDetails: (item: CallLog) => void; notify: (message: string) => void }) {
+function Overview({ hospitalName, callLogs, loading, error, onRetry, query, onNew, exportLogs, onViewDetails, notify }: { hospitalName: string; callLogs: CallLog[]; loading: boolean; error: string; onRetry: () => void; query: string; onNew: () => void; exportLogs: (items: CallLog[]) => void; onViewDetails: (item: CallLog) => void; notify: (message: string) => void }) {
   const audioRef = useRef<HTMLAudioElement>(null)
   const [playingId, setPlayingId] = useState<CallLog['id'] | null>(null)
   const recent = callLogs.filter(item => matches(query, [item.patient_name, item.patient_phone, item.doctor_name, item.ai_number, item.status, item.transcript])).slice(0, 6)
@@ -481,7 +768,7 @@ function Overview({ callLogs, loading, error, onRetry, query, onNew, exportLogs,
   }
   return <>
     <audio ref={audioRef} hidden onEnded={() => setPlayingId(null)} onPause={() => setPlayingId(null)} onError={() => { setPlayingId(null); notify('Unable to load audio recording.') }} />
-    <Heading title="Welcome back, City Care Hospital" subtitle="AI Receptionist Daily Activity Overview"><Button icon="export" onClick={() => exportLogs(query ? recent : callLogs)}>Export Report</Button><Button icon="plus" primary onClick={onNew}>New Appointment</Button></Heading>
+    <Heading title={`Welcome back, ${hospitalName}`} subtitle="AI Receptionist Daily Activity Overview"><Button icon="export" onClick={() => exportLogs(query ? recent : callLogs)}>Export Report</Button><Button icon="plus" primary onClick={onNew}>New Appointment</Button></Heading>
     <Metrics items={[
       ["Today's AI Calls", total, 'phone', `${callLogs.filter(item => !!item.audio_url).length} recordings stored`, 'trend', true],
       ['Appointments Booked Today', confirmed, 'calendar', `${total ? Math.round(confirmed / total * 100) : 0}% conversion rate`, 'chart', true],
@@ -717,7 +1004,7 @@ function EditHospitalForm({ item, onUpdate, close }: { item: Hospital; onUpdate:
     if (!name || !ai_number) return
     setSubmitting(true)
     try {
-      const ok = await onUpdate({ ...item, name, ai_number, category: String(data.get('category')), plan: String(data.get('plan')), status: String(data.get('status')) })
+      const ok = await onUpdate({ ...item, name, ai_number, category: String(data.get('category')), plan: String(data.get('plan')), status: String(data.get('status')), admin_email: String(data.get('admin_email') ?? '').trim().toLowerCase() || null })
       if (ok) close()
     } finally {
       setSubmitting(false)
@@ -725,6 +1012,7 @@ function EditHospitalForm({ item, onUpdate, close }: { item: Hospital; onUpdate:
   }}>
     <Field label="Hospital Name"><input className={`${field} w-full`} name="name" defaultValue={item.name} required /></Field>
     <Field label="Assigned AI Number"><input className={`${field} w-full`} name="number" type="tel" defaultValue={item.ai_number} required /></Field>
+    <Field label="Admin Login Email (optional)"><input className={`${field} w-full`} name="admin_email" type="email" placeholder="admin@hospital.com" defaultValue={item.admin_email ?? ''} /></Field>
     <Field label="Category"><select className={`${field} w-full`} name="category" defaultValue={item.category}>{categories.map(value => <option key={value}>{value}</option>)}</select></Field>
     <Field label="Plan"><select className={`${field} w-full`} name="plan" defaultValue={item.plan}>{plans.map(([title]) => <option key={title}>{title}</option>)}</select></Field>
     <Field label="Status"><select className={`${field} w-full`} name="status" defaultValue={item.status}>{['Active', 'Paused', 'Pending'].map(value => <option key={value}>{value}</option>)}</select></Field>
@@ -755,7 +1043,7 @@ function Hospitals({ hospitals, loading, error, onRetry, query, onOnboard, onTog
   const [category, setCategory] = useState('All Categories')
   const [search, setSearch] = useState('')
   const [page, setPage] = useState(1)
-  const matching = hospitals.filter(item => (category === 'All Categories' || item.category === category) && matches(search, [item.name, item.ai_number, item.category, item.plan]) && matches(query, [item.name, item.ai_number, item.category, item.plan, item.status]))
+  const matching = hospitals.filter(item => (category === 'All Categories' || item.category === category) && matches(search, [item.name, item.ai_number, item.category, item.plan, item.admin_email]) && matches(query, [item.name, item.ai_number, item.category, item.plan, item.admin_email, item.status]))
   const filtered = matching.filter(item => (status === 'All Status' || item.status === status) && (tab === 'All' || item.status === tab))
   const current = Math.min(page, Math.max(1, Math.ceil(filtered.length / 6)))
   const active = hospitals.filter(item => item.status === 'Active').length
@@ -771,7 +1059,7 @@ function Hospitals({ hospitals, loading, error, onRetry, query, onOnboard, onTog
       <Table headers={['Hospital Name', 'Assigned AI Number', 'Calls This Month', 'Status', 'Actions']} min="min-w-[755px]">
         {loading ? <tr><td colSpan={5} className="text-center text-muted">Loading hospitals...</td></tr> : filtered.slice((current - 1) * 6, current * 6).map(item => <tr key={item.id}><td><Stack title={item.name} sub={item.plan ? `${item.category} · ${item.plan}` : item.category} /></td><td>{item.ai_number}</td><td><div className="flex items-center gap-4"><b className="w-11">{(item.calls ?? 0).toLocaleString('en-IN')}</b><div className="h-1.5 w-32 rounded-full bg-soft"><div className="h-1.5 rounded-full bg-brand" style={{ width: `${Math.min(100, (item.calls ?? 0) / 14)}%` }} /></div></div></td><td><Badge dot>{item.status}</Badge></td><td><div className="flex justify-end">
           <Switch checked={item.status === 'Active'} label={`Activate ${item.name}`} onChange={enabled => { void onToggleStatus(item, enabled ? 'Active' : 'Paused') }} />
-          <IconButton icon="eye" label={`View ${item.name}`} onClick={() => setModal({ title: item.name, content: <div className="space-y-4"><Stack title={item.category} sub={item.ai_number} /><Stack title={`Plan: ${item.plan || '—'}`} sub={`${(item.calls ?? 0).toLocaleString()} calls this month`} /><Badge dot>{item.status}</Badge></div> })} />
+          <IconButton icon="eye" label={`View ${item.name}`} onClick={() => setModal({ title: item.name, content: <div className="space-y-4"><Stack title={item.category} sub={item.ai_number} /><Stack title={`Plan: ${item.plan || '—'}`} sub={item.admin_email ? `Admin login: ${item.admin_email}` : `${(item.calls ?? 0).toLocaleString()} calls this month`} /><Badge dot>{item.status}</Badge></div> })} />
           <IconButton icon="edit" label={`Edit ${item.name}`} onClick={() => edit(item)} />
           <IconButton icon="trash" label={`Remove ${item.name}`} onClick={() => setModal({ title: 'Remove Hospital?', content: <DeleteHospitalConfirm item={item} onDelete={onDelete} close={close} /> })} />
         </div></td></tr>)}
@@ -786,14 +1074,14 @@ type OnboardData = typeof defaultHospital
 const defaultHospital = {
   name: 'City Care Hospital', category: 'Multi-Specialty', registration: 'MH-HOSP-2026-0148', phone: '+91 20 4567 1200',
   city: 'Pune', state: 'Maharashtra', address: '14 Residency Road, Shivajinagar, Pune 411005',
-  contact: 'Sunita Rao', designation: 'Hospital Administrator', email: 'admin@citycarehospital.in', mobile: '+91 98450 12374',
+  contact: 'Sunita Rao', designation: 'Hospital Administrator', email: 'admin@citycarehospital.in', adminEmail: '', tempPassword: '', mobile: '+91 98450 12374',
   aiNumber: '+91 80 4567 1201', agent: 'Aria', emergency: '+91 80 4567 1299', language: 'English',
   languages: ['English', 'Hindi', 'Tamil'], departments: specialties.slice(0, 4), plan: 'Professional', cycle: 'Monthly',
 }
 function PlanCards({ value, onChange }: { value: string; onChange: (value: string) => void }) {
   return <div className="grid gap-3 sm:grid-cols-3">{plans.map(([title, price, label]) => <button key={title} type="button" aria-pressed={value === title} onClick={() => onChange(title)} className={`relative min-w-0 rounded-xl border p-4 text-left ${value === title ? 'border-brand bg-[#f4fbfa] ring-1 ring-brand' : 'border-line hover:bg-canvas'}`}><span className="block font-semibold">{title}</span>{value === title && <span className={`${center} absolute top-3 right-3 size-5 rounded-full bg-brand text-white`}><Icon name="check" size={13} /></span>}<span className="mt-2 block text-lg font-bold">{price}{price !== 'Custom' && <small className="ml-1 text-xs font-medium text-muted">/ mo</small>}</span><span className="mt-0.5 block text-xs text-muted">{label}</span></button>)}</div>
 }
-function Onboard({ draft, onDraft, cancel, onCreate }: { draft: OnboardData | null; onDraft: (item: OnboardData) => void; cancel: () => void; onCreate: (item: OnboardData) => Promise<boolean> }) {
+function Onboard({ draft, onDraft, cancel, onCreate, notify }: { draft: OnboardData | null; onDraft: (item: OnboardData) => void; cancel: () => void; onCreate: (item: OnboardData) => Promise<boolean>; notify: (text: string) => void }) {
   const [value, setValue] = useState(draft ?? defaultHospital)
   const [step, setStep] = useState(2)
   const [error, setError] = useState('')
@@ -806,16 +1094,22 @@ function Onboard({ draft, onDraft, cancel, onCreate }: { draft: OnboardData | nu
   const jump = (index: number) => { setStep(index); sections.current[index]?.scrollIntoView({ block: 'start', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); sections.current[index]?.focus({ preventScroll: true }) }
   const validAI = /^\+?[\d\s()-]{8,}$/.test(value.aiNumber)
   const checks: [string, boolean][] = [['Hospital details', [value.name, value.registration, value.phone, value.city, value.state, value.address].every(item => !!item.trim())], ['Admin contact', !!(value.contact.trim() && value.email.includes('@') && value.mobile.trim())], ['AI number assigned', validAI], ['Departments & languages', !!(value.departments.length && value.languages.length)], ['Plan selected', !!value.plan]]
+  const copyTempPassword = async () => {
+    if (!value.tempPassword.trim()) { notify('Generate or enter a temporary password first.'); return }
+    try { await navigator.clipboard.writeText(value.tempPassword); notify('Temporary password copied') } catch { notify('Could not copy password.') }
+  }
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!checks.every(([, valid]) => valid)) { setError('Complete the hospital details, assigned number, and department selections.'); return }
+    if (value.tempPassword.trim() && !value.adminEmail.trim()) { setError('Enter an Admin Login Email to create a login account with this temporary password.'); return }
+    if (value.tempPassword.trim() && value.tempPassword.trim().length < 6) { setError('Temporary password must be at least 6 characters.'); return }
     setSubmitting(true)
     try { await onCreate(value) } finally { setSubmitting(false) }
   }
   const stepNames = ['Hospital Details', 'Admin Contact', 'AI Setup', 'Plan & Billing']
   const blocks: [string, string, ReactNode][] = [
     ['Hospital Information', 'Legal and contact details of the healthcare client', <>{input('name', 'Hospital Name')}{select('category', 'Category', categories)}{input('registration', 'Registration Number')}{input('phone', 'Main Phone', 'tel')}{input('city', 'City')}{input('state', 'State')}<div className="sm:col-span-2"><Field label="Full Address"><textarea required className={`${field} min-h-16 w-full py-2`} value={value.address} onChange={e => update('address', e.target.value)} /></Field></div></>],
-    ['Primary Admin Contact', 'The person who manages this hospital on the portal', <>{input('contact', 'Full Name')}{select('designation', 'Designation', ['Hospital Administrator', 'Medical Director', 'Operations Manager'])}{input('email', 'Work Email', 'email')}{input('mobile', 'Mobile Number', 'tel')}</>],
+    ['Primary Admin Contact', 'The person who manages this hospital on the portal', <>{input('contact', 'Full Name')}{select('designation', 'Designation', ['Hospital Administrator', 'Medical Director', 'Operations Manager'])}{input('email', 'Work Email', 'email')}{input('mobile', 'Mobile Number', 'tel')}<Field label="Admin Login Email (optional)"><input type="email" placeholder="login@hospital.com" className={`${field} w-full`} value={value.adminEmail} onChange={e => update('adminEmail', e.target.value)} /></Field><Field label="Temporary Password (optional)"><div className="flex items-center gap-2"><input type="text" placeholder="Med@1234" className={`${field} min-w-0 flex-1 font-mono`} value={value.tempPassword} onChange={e => update('tempPassword', e.target.value)} /><Button onClick={() => update('tempPassword', generateTempPassword())}>Generate</Button><IconButton icon="copy" boxed label="Copy temporary password" onClick={() => { void copyTempPassword() }} /></div></Field><p className="text-xs text-muted sm:col-span-2">Enter both fields to automatically create the hospital’s Supabase Auth login without signing you out.</p></>],
     ['AI Receptionist Setup', 'Number, voice identity, languages and departments the AI will handle', <><div className="flex items-end gap-2"><div className="flex-1">{input('aiNumber', 'Assigned AI Number', 'tel')}</div><div className="flex h-10 items-center"><Badge dot tone={validAI ? 'green' : 'amber'}>{validAI ? 'Format valid' : 'Check number'}</Badge></div></div>{input('agent', 'AI Agent Name')}{input('emergency', 'Emergency Escalation Number', 'tel')}{select('language', 'Primary Language', languages)}{tags('languages', 'Languages', languages)}{tags('departments', 'Departments', specialties)}</>],
     ['Plan & Billing', 'Choose the subscription this hospital starts on', <><div className="sm:col-span-2"><PlanCards value={value.plan} onChange={plan => update('plan', plan)} /></div>{select('cycle', 'Billing Cycle', ['Monthly', 'Annually'])}</>],
   ]

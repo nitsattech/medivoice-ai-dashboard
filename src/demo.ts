@@ -80,7 +80,7 @@ export type CallLog = {
   transcript: string | null
   audio_url: string | null
 }
-export type Hospital = { id: number | string; name: string; category: string; ai_number: string; status: string; plan: string; calls?: number }
+export type Hospital = { id: number | string; name: string; category: string; ai_number: string; status: string; plan: string; admin_email?: string | null; calls?: number }
 export const seedHospitals: Hospital[] = [
   ['City Care Hospital', 'Multi-Specialty', '+91 80 4567 1200', 1284, 'Active'],
   ['Lotus Heart Institute', 'Cardiac Care', '+91 44 5501 7788', 954, 'Active'],
