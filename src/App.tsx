@@ -83,6 +83,22 @@ const matches = (query: string, values: (string | number | null | undefined)[]) 
   const needle = query.toLowerCase().trim()
   return !needle || values.some(value => String(value ?? '').toLowerCase().includes(needle)) || (/^\+?[\d\s-]+$/.test(needle) && values.some(value => String(value ?? '').replace(/\D/g, '').includes(needle.replace(/\D/g, ''))))
 }
+function normalizePhoneNumber(phone: string): string {
+  const normalized = phone.replace(/[^\d+]/g, '')
+  if (normalized.startsWith('0')) return normalized
+  return /^[6-9]\d{9}$/.test(normalized) ? `+91${normalized}` : normalized
+}
+function isValidIndianPhone(phone: string): boolean {
+  const normalized = phone.replace(/[\s-]/g, '')
+  return /^(\+91)?[6-9]\d{9}$/.test(normalized) || /^0\d{9,10}$/.test(normalized)
+}
+function sanitizeIndianPhoneInput(raw: string): string {
+  const sanitized = raw.replace(/(?!^\+)[^\d]/g, '')
+  if (sanitized.startsWith('+91')) return sanitized.slice(0, 13)
+  const digitsOnly = sanitized.replace(/\D/g, '')
+  if (sanitized.startsWith('0')) return digitsOnly.slice(0, 11)
+  return `${sanitized.startsWith('+') ? '+' : ''}${digitsOnly.slice(0, 10)}`
+}
 const initials = (name: string) => name.replace(/^Dr\. /, '').split(' ').slice(0, 2).map(part => part[0]).join('')
 const csv = (rows: (string | number)[][]) => rows.map(row => row.map(value => `"${String(value).replace(/"/g, '""')}"`).join(',')).join('\n')
 function download(filename: string, content: string, type = 'text/plain') {
@@ -416,7 +432,7 @@ export default function App() {
   const scopedAiNumber = !admin ? activeAiNumber : null
   const currentAiNumber = activeAiNumber ?? ''
   const hospitalScopeKey = currentAiNumber || 'platform'
-  const resolvedAiSettings: AISettingsRow = aiSettings && aiSettings.ai_number === currentAiNumber
+  const resolvedAiSettings: AISettingsRow = aiSettings && normalizePhoneNumber(aiSettings.ai_number) === normalizePhoneNumber(currentAiNumber)
     ? aiSettings
     : defaultAISettingsFor(activeHospitalName, currentAiNumber)
   const resolveRole = useCallback(async (email: string) => {
@@ -591,13 +607,10 @@ export default function App() {
       setCallLogsLoading(true)
       setCallLogsError('')
     }
-    let request = supabase
+    const request = supabase
       .from('call_logs')
       .select('id, created_at, ai_number, patient_name, patient_phone, doctor_name, appointment_time, status, duration_seconds, transcript, audio_url')
       .order('created_at', { ascending: false })
-    if (scopedAiNumber) {
-      request = request.eq('ai_number', scopedAiNumber)
-    }
     const { data, error } = await request
     if (error) {
       if (!silent) {
@@ -607,14 +620,18 @@ export default function App() {
       return
     }
     setCallLogsError('')
-    setCallLogs((data ?? []) as CallLog[])
+    const rows = (data ?? []) as CallLog[]
+    const normalizedScope = scopedAiNumber ? normalizePhoneNumber(scopedAiNumber) : null
+    setCallLogs(normalizedScope
+      ? rows.filter(row => normalizePhoneNumber(row.ai_number) === normalizedScope)
+      : rows)
     if (!silent) setCallLogsLoading(false)
   }, [isSuperAdmin, scopedAiNumber])
   useEffect(() => {
     if (!isSuperAdmin && !scopedAiNumber) return
     void fetchCallLogs()
     const upsertCallLog = (row: CallLog) => {
-      if (scopedAiNumber && row.ai_number !== scopedAiNumber) return
+      if (scopedAiNumber && normalizePhoneNumber(row.ai_number) !== normalizePhoneNumber(scopedAiNumber)) return
       setCallLogs(current => {
         const exists = current.some(item => item.id === row.id)
         const next = exists
@@ -662,7 +679,6 @@ export default function App() {
     const { data, error } = await supabase
       .from('doctors')
       .select('id, ai_number, name, specialty, timings, days, available')
-      .eq('ai_number', currentAiNumber)
     if (error) {
       if (!silent) {
         setDoctorsError(error.message)
@@ -671,7 +687,8 @@ export default function App() {
       return
     }
     setDoctorsError('')
-    setLiveDoctors((data ?? []) as DoctorRow[])
+    const normalizedAiNumber = normalizePhoneNumber(currentAiNumber)
+    setLiveDoctors(((data ?? []) as DoctorRow[]).filter(row => normalizePhoneNumber(row.ai_number) === normalizedAiNumber))
     if (!silent) setDoctorsLoading(false)
   }, [currentAiNumber])
   useEffect(() => {
@@ -689,15 +706,17 @@ export default function App() {
     const { data, error } = await supabase
       .from('ai_settings')
       .select('ai_number, greeting_message, language, voice_type, after_hours_fallback')
-      .eq('ai_number', currentAiNumber)
-      .maybeSingle()
     if (error) {
       setAiSettingsError(error.message)
       setAiSettings(null)
       setAiSettingsLoading(false)
       return
     }
-    setAiSettings((data as AISettingsRow | null) ?? defaultAISettingsFor(activeHospitalName, currentAiNumber))
+    const normalizedAiNumber = normalizePhoneNumber(currentAiNumber)
+    const matchingSettings = ((data ?? []) as AISettingsRow[])
+      .filter(row => normalizePhoneNumber(row.ai_number) === normalizedAiNumber)
+    const settings = matchingSettings.find(row => row.ai_number === normalizedAiNumber) ?? matchingSettings[0]
+    setAiSettings(settings ?? defaultAISettingsFor(activeHospitalName, currentAiNumber))
     setAiSettingsLoading(false)
   }, [currentAiNumber, activeHospitalName])
   useEffect(() => {
@@ -711,7 +730,7 @@ export default function App() {
     const { data, error } = await supabase
       .from('doctors')
       .insert({
-        ai_number: currentAiNumber,
+        ai_number: normalizePhoneNumber(currentAiNumber),
         name: input.name.trim(),
         specialty: input.specialty.trim(),
         timings: input.timings.trim() || null,
@@ -783,7 +802,7 @@ export default function App() {
       return false
     }
     const payload: AISettingsRow = {
-      ai_number: currentAiNumber,
+      ai_number: normalizePhoneNumber(currentAiNumber),
       greeting_message: next.greeting_message.trim(),
       language: next.language,
       voice_type: next.voice_type,
@@ -815,8 +834,12 @@ export default function App() {
     notify(`${item.name} ${nextStatus === 'Active' ? 'activated' : 'paused'}`)
   }
   const createHospital = async (value: OnboardData): Promise<boolean> => {
+    if (!isValidIndianPhone(value.aiNumber)) {
+      notify('Enter a valid 10-digit Indian AI number.')
+      return false
+    }
     const hospitalName = value.name.trim()
-    const aiNumber = value.aiNumber.trim()
+    const aiNumber = normalizePhoneNumber(value.aiNumber)
     const adminEmail = value.adminEmail.trim().toLowerCase()
     const tempPassword = value.tempPassword.trim()
     const { error } = await supabase
@@ -860,14 +883,19 @@ export default function App() {
     return true
   }
   const updateHospital = async (updated: Hospital): Promise<boolean> => {
+    if (!isValidIndianPhone(updated.ai_number)) {
+      notify('Enter a valid 10-digit Indian AI number.')
+      return false
+    }
     const previous = hospitals.find(entry => entry.id === updated.id)
-    setHospitals(items => items.map(entry => entry.id === updated.id ? updated : entry))
+    const normalizedHospital = { ...updated, ai_number: normalizePhoneNumber(updated.ai_number) }
+    setHospitals(items => items.map(entry => entry.id === updated.id ? normalizedHospital : entry))
     const { error } = await supabase
       .from('hospitals')
       .update({
         name: updated.name,
         category: updated.category,
-        ai_number: updated.ai_number,
+        ai_number: normalizedHospital.ai_number,
         plan: updated.plan,
         status: updated.status,
         admin_email: updated.admin_email?.trim().toLowerCase() || null,
@@ -880,7 +908,7 @@ export default function App() {
       notify(`Failed to update ${updated.name}: ${error.message}`)
       return false
     }
-    if (previewHospital?.id === updated.id) setPreviewHospital(updated)
+    if (previewHospital?.id === updated.id) setPreviewHospital(normalizedHospital)
     notify('Hospital updated')
     return true
   }
@@ -928,7 +956,7 @@ export default function App() {
     const { error } = await supabase
       .from('call_logs')
       .insert({
-        ai_number: currentAiNumber,
+        ai_number: normalizePhoneNumber(currentAiNumber),
         patient_name: input.patient_name.trim(),
         patient_phone: input.patient_phone.trim(),
         doctor_name: input.doctor_name.trim(),
@@ -1449,12 +1477,14 @@ function Doctors({ doctors, loading, error, onRetry, currentAiNumber, hospitalLa
 
 function EditHospitalForm({ item, onUpdate, close }: { item: Hospital; onUpdate: (item: Hospital) => Promise<boolean>; close: () => void }) {
   const [submitting, setSubmitting] = useState(false)
+  const [aiNumber, setAiNumber] = useState(item.ai_number)
+  const validAI = isValidIndianPhone(aiNumber)
   return <form className="space-y-4" onSubmit={async e => {
     e.preventDefault()
     const data = new FormData(e.currentTarget)
     const name = String(data.get('name')).trim()
-    const ai_number = String(data.get('number')).trim()
-    if (!name || !ai_number) return
+    if (!name || !isValidIndianPhone(aiNumber)) return
+    const ai_number = normalizePhoneNumber(aiNumber)
     setSubmitting(true)
     try {
       const ok = await onUpdate({ ...item, name, ai_number, category: String(data.get('category')), plan: String(data.get('plan')), status: String(data.get('status')), admin_email: String(data.get('admin_email') ?? '').trim().toLowerCase() || null })
@@ -1464,12 +1494,12 @@ function EditHospitalForm({ item, onUpdate, close }: { item: Hospital; onUpdate:
     }
   }}>
     <Field label="Hospital Name"><input className={`${field} w-full`} name="name" defaultValue={item.name} required /></Field>
-    <Field label="Assigned AI Number"><input className={`${field} w-full`} name="number" type="tel" defaultValue={item.ai_number} required /></Field>
+    <Field label="Assigned AI Number"><div className="flex items-center gap-2"><input className={`${field} min-w-0 flex-1`} name="number" type="tel" value={aiNumber} onChange={event => setAiNumber(sanitizeIndianPhoneInput(event.target.value))} required /><div className="shrink-0">{aiNumber.trim() && <Badge dot tone={validAI ? 'green' : 'amber'}>{validAI ? 'Format valid' : 'Enter 10-digit number'}</Badge>}</div></div></Field>
     <Field label="Admin Login Email (optional)"><input className={`${field} w-full`} name="admin_email" type="email" placeholder="admin@hospital.com" defaultValue={item.admin_email ?? ''} /></Field>
     <Field label="Category"><select className={`${field} w-full`} name="category" defaultValue={item.category}>{categories.map(value => <option key={value}>{value}</option>)}</select></Field>
     <Field label="Plan"><select className={`${field} w-full`} name="plan" defaultValue={item.plan}>{plans.map(([title]) => <option key={title}>{title}</option>)}</select></Field>
     <Field label="Status"><select className={`${field} w-full`} name="status" defaultValue={item.status}>{['Active', 'Paused', 'Pending'].map(value => <option key={value}>{value}</option>)}</select></Field>
-    <div className="flex justify-end gap-2"><Button onClick={close} disabled={submitting}>Cancel</Button><Button primary type="submit" disabled={submitting}>{submitting ? 'Saving...' : 'Save Changes'}</Button></div>
+    <div className="flex justify-end gap-2"><Button onClick={close} disabled={submitting}>Cancel</Button><Button primary type="submit" disabled={submitting || !validAI}>{submitting ? 'Saving...' : 'Save Changes'}</Button></div>
   </form>
 }
 function DeleteHospitalConfirm({ item, onDelete, close }: { item: Hospital; onDelete: (item: Hospital) => Promise<boolean>; close: () => void }) {
@@ -1744,12 +1774,12 @@ function Onboard({ draft, onDraft, cancel, onCreate, notify }: { draft: OnboardD
   }
   const input = (key: Exclude<keyof OnboardData, 'languages' | 'departments'>, label: string, type = 'text') => {
     const required = key === 'name' || key === 'contact' || key === 'aiNumber'
-    return <Field label={required ? <>{label} <span className="text-red-600">*</span></> : label}><input type={type} required={required} placeholder={inputPlaceholders[key]} className={`${field} w-full`} value={value[key]} onChange={e => update(key, e.target.value)} /></Field>
+    return <Field label={required ? <>{label} <span className="text-red-600">*</span></> : label}><input type={type} required={required} placeholder={inputPlaceholders[key]} className={`${field} w-full`} value={value[key]} onChange={e => update(key, key === 'aiNumber' ? sanitizeIndianPhoneInput(e.target.value) : e.target.value)} /></Field>
   }
   const select = (key: 'category' | 'designation' | 'language' | 'cycle', label: string, options: string[]) => <Field label={label}><Select value={value[key]} onChange={next => { update(key, next); if (key === 'language' && !value.languages.includes(next)) update('languages', [...value.languages, next]) }} label={label} options={options} /></Field>
   const tags = (key: 'languages' | 'departments', label: string, options: string[]) => <div className="sm:col-span-2"><p className="mb-2 font-medium text-muted">{label}</p><div className="flex flex-wrap gap-2">{options.map(option => <button type="button" key={option} aria-pressed={value[key].includes(option)} onClick={() => { if (key === 'languages' && option === value.language) return; update(key, value[key].includes(option) ? value[key].filter(item => item !== option) : [...value[key], option]) }} className={`${center} min-h-9 rounded-full border px-3 font-medium ${value[key].includes(option) ? 'border-teal-200 bg-mint text-deep' : 'border-line text-slate-700 hover:bg-canvas'}`}><Icon name={value[key].includes(option) ? 'check' : 'plus'} size={13} />{option}</button>)}</div></div>
   const jump = (index: number) => { setStep(index); sections.current[index]?.scrollIntoView({ block: 'start', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); sections.current[index]?.focus({ preventScroll: true }) }
-  const validAI = /^\+?[\d\s()-]+$/.test(value.aiNumber.trim()) && value.aiNumber.replace(/\D/g, '').length >= 8
+  const validAI = isValidIndianPhone(value.aiNumber)
   const validAdminEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.adminEmail.trim())
   const validTempPassword = value.tempPassword.trim().length >= 6
   const checks: [string, boolean][] = [
@@ -1766,6 +1796,7 @@ function Onboard({ draft, onDraft, cancel, onCreate, notify }: { draft: OnboardD
   }
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    if (!validAI) { setError('Enter a valid 10-digit Indian AI number.'); return }
     if (!value.adminEmail.trim()) { setError('Admin Login Email is required to create the hospital login account.'); return }
     if (!validAdminEmail) { setError('Enter a valid Admin Login Email address.'); return }
     if (!value.tempPassword.trim()) { setError('Temporary Password is required.'); return }
@@ -1778,7 +1809,7 @@ function Onboard({ draft, onDraft, cancel, onCreate, notify }: { draft: OnboardD
   const blocks: [string, string, ReactNode][] = [
     ['Hospital Information', 'Legal and contact details of the healthcare client', <>{input('name', 'Hospital Name')}{select('category', 'Category', categories)}{input('registration', 'Registration Number (Optional)')}{input('phone', 'Main Phone', 'tel')}{input('city', 'City')}{input('state', 'State')}<div className="sm:col-span-2"><Field label="Full Address"><textarea placeholder="e.g., 14 Residency Road, Shivajinagar, Pune 411005" className={`${field} min-h-16 w-full py-2`} value={value.address} onChange={e => update('address', e.target.value)} /></Field></div></>],
     ['Primary Admin Contact', 'The person who manages this hospital on the portal', <>{input('contact', 'Full Name')}{select('designation', 'Designation', ['Hospital Administrator', 'Medical Director', 'Operations Manager'])}{input('email', 'Work Email', 'email')}{input('mobile', 'Mobile Number', 'tel')}<Field label={<>Admin Login Email <span className="text-red-600">*</span></>}><input type="email" required placeholder="admin@hospital.com" className={`${field} w-full`} value={value.adminEmail} onChange={e => update('adminEmail', e.target.value)} /></Field><Field label={<>Temporary Password <span className="text-red-600">*</span></>}><div className="flex items-center gap-2"><input type="text" required minLength={6} placeholder="Med@1234" className={`${field} min-w-0 flex-1 font-mono`} value={value.tempPassword} onChange={e => update('tempPassword', e.target.value)} /><Button onClick={() => update('tempPassword', generateTempPassword())}>Generate</Button><IconButton icon="copy" boxed label="Copy temporary password" onClick={() => { void copyTempPassword() }} /></div></Field><p className="text-xs text-muted sm:col-span-2">Required to automatically create the hospital’s Supabase Auth login without signing you out.</p></>],
-    ['AI Receptionist Setup', 'Number, voice identity, languages and departments the AI will handle', <><div className="flex items-end gap-2"><div className="flex-1">{input('aiNumber', 'Assigned AI Number', 'tel')}</div><div className="flex h-10 items-center"><Badge dot tone={validAI ? 'green' : 'amber'}>{validAI ? 'Format valid' : 'Check number'}</Badge></div></div>{input('agent', 'AI Agent Name')}{input('emergency', 'Emergency Escalation Number', 'tel')}{select('language', 'Primary Language', languages)}{tags('languages', 'Languages', languages)}{tags('departments', 'Departments', specialties)}</>],
+    ['AI Receptionist Setup', 'Number, voice identity, languages and departments the AI will handle', <><div className="flex items-end gap-2"><div className="flex-1">{input('aiNumber', 'Assigned AI Number', 'tel')}</div><div className="flex h-10 items-center">{value.aiNumber.trim() && <Badge dot tone={validAI ? 'green' : 'amber'}>{validAI ? 'Format valid' : 'Enter 10-digit number'}</Badge>}</div></div>{input('agent', 'AI Agent Name')}{input('emergency', 'Emergency Escalation Number', 'tel')}{select('language', 'Primary Language', languages)}{tags('languages', 'Languages', languages)}{tags('departments', 'Departments', specialties)}</>],
     ['Plan & Billing', 'Choose the subscription this hospital starts on', <><div className="sm:col-span-2"><PlanCards value={value.plan} onChange={plan => update('plan', plan)} /></div>{select('cycle', 'Billing Cycle', ['Monthly', 'Annually'])}</>],
   ]
   return <form onSubmit={e => { void submit(e) }}>
